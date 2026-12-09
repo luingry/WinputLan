@@ -44,7 +44,11 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{group}\Winput LAN"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\winput-lan.ico"
 
 [Run]
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Winput LAN (Private TCP)"" description=""Winput LAN secure peer input transport; Private profile only."" dir=in action=allow enable=yes profile=Private protocol=TCP localport=45900 program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; StatusMsg: "Creating the explicit Private-profile firewall rule..."
+; Replace the earlier Private-only rule, and any rule this installer created before, with one rule:
+; TCP on the listen port, peers on the local subnet only, every network profile.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (Private TCP)"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (LAN TCP)"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Winput LAN (LAN TCP)"" description=""Winput LAN secure peer input transport; TCP listen port, local subnet only, all profiles."" dir=in action=allow enable=yes profile=any remoteip=localsubnet protocol=TCP localport=45900 program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; StatusMsg: "Creating the local-network firewall rule..."
 ; Precompile to native code so a sign-in start does not JIT the app while every other startup program competes for the CPU.
 ; Best effort: if ngen is missing or fails, the app still runs with normal JIT. Reinstalls/updates replace the image.
 Filename: "{code:NgenPath}"; Parameters: "install ""{app}\{#AppExeName}"" /nologo /silent"; Flags: runhidden waituntilterminated; StatusMsg: "Precompiling Winput LAN for a faster startup..."; Check: NgenAvailable
@@ -53,7 +57,8 @@ Filename: "{app}\{#AppExeName}"; Description: "Abrir Winput LAN"; Flags: nowait 
 Filename: "{app}\{#AppExeName}"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (Private TCP)"" program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveWinputLanFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (LAN TCP)"" program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveWinputLanFirewallRule"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (Private TCP)"" program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveWinputLanLegacyFirewallRule"
 ; "Iniciar com o Windows" entries (per-user Run value and the elevated logon task).
 Filename: "{sys}\reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v WinputLan /f"; Flags: runhidden; RunOnceId: "RemoveWinputLanRunValue"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Winput LAN"" /F"; Flags: runhidden; RunOnceId: "RemoveWinputLanStartupTask"

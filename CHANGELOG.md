@@ -5,6 +5,13 @@ All notable changes to Winput LAN are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-09
+
+### Corrigido
+
+- A regra do firewall agora libera só a porta TCP do Winput LAN, só para computadores da rede local, em qualquer tipo de rede. Antes ela valia só em redes privadas: numa rede que o Windows marca como pública, ele mostrava o próprio aviso e, ao permitir, abria todas as portas, TCP e UDP, para qualquer endereço.
+- Ao atualizar, a página do módulo pede uma vez **Permitir conexões de rede**. Esse clique troca a regra antiga pela nova e apaga as regras amplas criadas pelo aviso do Windows. O instalador do app avulso faz a troca sozinho.
+
 ## [0.7.0] - 2026-11-06
 
 ### Adicionado

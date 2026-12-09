@@ -33,6 +33,7 @@ namespace WinputLan.Tests
             Run("input routing keeps press/release pairs on one machine", TestInputRouting);
             Run("handed-back modifier never sticks behind its release", TestHandoverReplayGuard);
             Run("outbound cancellation cannot update a newer attempt", TestRequestAttemptOwnership);
+            Run("firewall rule is TCP port, local subnet, all profiles", TestFirewallRule);
             Run("hotkey validation", TestHotkeys);
             Run("hotkey hook bypass", TestHotkeyBypass);
             Run("absolute pointer mapping", TestPointerMapping);
@@ -566,6 +567,26 @@ namespace WinputLan.Tests
             Assert(RequestAttemptOwnership.IsCurrent(activeRequest, requestB), "current attempt B retains UI ownership");
             Assert(requestA.IsCancellationRequested && !requestB.IsCancellationRequested, "cancelled A is distinct from active B");
             }
+        }
+
+        private static void TestFirewallRule()
+        {
+            var args = FirewallRule.BuildAddArguments(@"C:\Program Files\Winput LAN\WinputLan.exe", 45900, FirewallRule.StandaloneName);
+            Assert(args.Contains("name=\"Winput LAN (LAN TCP)\""), "rule name");
+            Assert(args.Contains(" dir=in action=allow "), "inbound allow");
+            Assert(args.Contains(" profile=any "), "all profiles, so a Public network does not trigger the Windows alert");
+            Assert(args.Contains(" remoteip=localsubnet "), "local subnet only");
+            Assert(args.Contains(" protocol=TCP localport=45900 "), "TCP listen port only");
+            Assert(args.EndsWith(" program=\"C:\\Program Files\\Winput LAN\\WinputLan.exe\""), "program scope");
+            Assert(!args.Contains("profile=Private") && !args.Contains("UDP"), "no Private-only scope, no UDP");
+            Assert(FirewallRule.BuildAddArguments("C:\\a\"b.exe", 1, "x\"y").Contains("name=\"xy\"") , "quotes stripped from name");
+            Assert(FirewallRule.BuildAddArguments("C:\\a\"b.exe", 1, "x").EndsWith("program=\"C:\\ab.exe\""), "quotes stripped from path");
+            Assert(HostedOptions.FirewallRuleName == FirewallRule.HostedName, "hosted name shared");
+            Assert(FirewallRule.HostedName != FirewallRule.LegacyHostedName && FirewallRule.StandaloneName != FirewallRule.LegacyStandaloneName, "renamed so old rules are replaced");
+            Assert(FirewallRule.BuildDeleteByNameArguments(FirewallRule.LegacyHostedName) == "advfirewall firewall delete rule name=\"Winput LAN (SwissTechKnife, Private TCP)\"", "legacy delete");
+            Expect<ArgumentOutOfRangeException>(() => FirewallRule.BuildAddArguments("C:\\a.exe", 0, "x"));
+            Expect<ArgumentOutOfRangeException>(() => FirewallRule.BuildAddArguments("C:\\a.exe", 65536, "x"));
+            Expect<ArgumentException>(() => FirewallRule.BuildAddArguments(" ", 45900, "x"));
         }
 
         private static void TestHotkeys()

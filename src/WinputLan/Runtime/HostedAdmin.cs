@@ -119,7 +119,8 @@ namespace WinputLan.Runtime
         private static bool EnsureFirewall(string dataDirectory)
         {
             var port = ListenPort(dataDirectory);
-            RunTool("netsh.exe", "advfirewall firewall delete rule name=\"" + HostedOptions.FirewallRuleName + "\"");
+            RunTool("netsh.exe", FirewallRule.BuildDeleteByNameArguments(HostedOptions.FirewallRuleName));
+            RunTool("netsh.exe", FirewallRule.BuildDeleteByNameArguments(FirewallRule.LegacyHostedName));
             var ok = true;
             foreach (var exe in new[] { HostedOptions.RuntimeExecutable(dataDirectory), SecureExecutable })
             {

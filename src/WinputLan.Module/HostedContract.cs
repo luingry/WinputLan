@@ -16,7 +16,9 @@ internal static class HostedContract
     public const string PidFileName = "hosted.pid";
 
     public const string ElevatedTaskName = "Winput LAN (SwissTechKnife)";
-    public const string FirewallRuleName = "Winput LAN (SwissTechKnife, Private TCP)";
+    // Must equal WinputLan.Core.FirewallRule.HostedName. Renamed from the Private-only rule, so the module asks once
+    // to recreate it with the local-subnet, all-profile scope.
+    public const string FirewallRuleName = "Winput LAN (SwissTechKnife, LAN TCP)";
 
     public const string ExitEventName = @"Local\WinputLan.Hosted.Exit";
 
