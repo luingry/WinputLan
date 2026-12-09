@@ -1,5 +1,13 @@
 # Errors and prevention
 
+## 2026-12-09 - Regra de firewall só para rede privada abria todas as portas em rede pública
+
+- Sintoma: com a Ethernet marcada como **Pública**, a regra `Winput LAN (SwissTechKnife, Private TCP)` não valia. O Windows mostrava o próprio aviso de firewall e, ao permitir, criava regras de entrada para TCP e UDP em qualquer porta, vindas de qualquer endereço. Builds de teste em `%TEMP%` também deixaram regras amplas para trás (cerca de 30 no total).
+- Causa raiz: `FirewallInstaller`, o `.iss` e `install-firewall.ps1` criavam a regra com `profile=Private`. O app escuta em `IPAddress.Any`, então numa rede Pública o Windows pergunta e cria regras para o programa inteiro.
+- Solução (0.7.1): uma regra só, em `WinputLan.Core/FirewallRule.cs`: `profile=any remoteip=localsubnet protocol=TCP localport=<porta> program=<exe>`. Ela foi renomeada para `… (LAN TCP)`, então o módulo pede o clique de admin uma vez. O helper apaga a regra antiga e todas as regras de entrada desses dois executáveis.
+- Diagnóstico: `Get-NetFirewallApplicationFilter | ? Program -match 'winput' | Get-NetFirewallRule`. Filtrar por `Get-NetFirewallRule | Get-NetFirewallApplicationFilter` é lento demais e parece travado.
+- Prevenção: não criar regras de firewall presas a um perfil de rede. Escopo por porta, protocolo e `remoteip=localsubnet`.
+
 ## 2026-11-06 - Módulo não instalava pelo SwissTechKnife logo após publicar uma versão
 
 - Sintoma: instalar o `winput-lan` pelo STK falhava com "Não foi possível baixar o módulo" depois da publicação da 0.7.0.

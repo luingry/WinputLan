@@ -25,7 +25,7 @@ namespace WinputLan.Core
         public const string ExitEventName = @"Local\WinputLan.Hosted.Exit";
         // On-demand task (no trigger) that runs the hosted copy elevated without a UAC prompt.
         public const string ElevatedTaskName = "Winput LAN (SwissTechKnife)";
-        public const string FirewallRuleName = "Winput LAN (SwissTechKnife, Private TCP)";
+        public const string FirewallRuleName = FirewallRule.HostedName;
         // Stable, user-writable copy of the app inside the module data folder, refreshed by the module on update,
         // so the firewall rule survives module updates. Only ever run non-elevated.
         public const string RuntimeFolder = "runtime";

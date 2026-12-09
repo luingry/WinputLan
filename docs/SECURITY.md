@@ -43,8 +43,11 @@ See `BUG_REPORTS_SETUP.md` for limits and retention.
 
 ## Firewall and updater
 
-The installer adds one visible inbound TCP rule: `Winput LAN (Private TCP)`,
-Private profile only, the installed program path, and the configured port. The
+The installer adds one visible inbound TCP rule: `Winput LAN (LAN TCP)`, scoped to
+the installed program path, the configured port and remote addresses on the local
+subnet, on every network profile. A Private-only rule does nothing on a network
+Windows marks Public, which makes Windows offer its own alert and allow every port,
+TCP and UDP, from any address; the installer deletes that earlier rule. The
 updater accepts only pinned HTTPS GitHub URLs, a newer SemVer, an exact setup
 filename, a valid SHA-256, and a PKCS#1 v1.5 SHA-256 RSA signature over the
 canonical manifest fields. The matching private PEM exists only in the GitHub

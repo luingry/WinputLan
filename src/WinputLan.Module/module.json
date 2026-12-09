@@ -1,6 +1,6 @@
 {
   "id": "winput-lan",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "entryAssembly": "WinputLan.Module.dll",
   "entryType": "WinputLan.Module.WinputLanModule",
   "sdkVersion": 1,
@@ -8,6 +8,13 @@
   "loadMode": "memory",
   "window": true,
   "releaseNotes": [
+    {
+      "version": "0.7.1",
+      "notes": [
+        "The firewall rule now allows only the TCP listen port from the local network, on every network profile. Before, on a network Windows marks Public the rule did not apply, and the Windows alert opened every port, TCP and UDP, to any address.",
+        "After updating, the module page asks once for Allow network connections, which replaces the old rule and removes the broad rules from that alert."
+      ]
+    },
     {
       "version": "0.7.0",
       "notes": [
