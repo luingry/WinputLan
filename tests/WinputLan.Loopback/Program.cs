@@ -20,6 +20,7 @@ namespace WinputLan.Loopback
         [STAThread]
         private static void Main(string[] args)
         {
+            if (AdminModeTests.RunStub(args)) return;
             if (args.Contains("--report-runtime-test")) { BugReportTests.Runtime(); return; }
             if (args.Contains("--report-test")) { BugReportTests.Run(); return; }
             if (args.Length > 0 && args[0] == "--instance-test") { SingleInstanceTests.RunChild(args); return; }
@@ -40,6 +41,7 @@ namespace WinputLan.Loopback
                     var otherCertificate = new CertificateManager(Path.Combine(root, "other"), new DpapiSecretProtector()).LoadOrCreate();
                     await StabilityTests.RunAsync(targetCertificate, controllerCertificate).ConfigureAwait(false);
                     await PairingTests.RunAsync(targetCertificate, controllerCertificate, otherCertificate).ConfigureAwait(false);
+                    AdminModeTests.Run(Path.Combine(root, "admin"));
                     VerifyBackgroundPreferencePersistence(Path.Combine(root, "config"));
                     await InvalidCodeDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
                     await CertificateSubstitutionProofDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);

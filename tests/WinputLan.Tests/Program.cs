@@ -613,12 +613,16 @@ namespace WinputLan.Tests
             Assert(HostedOptions.Parse(new[] { "--hosted", "--data", "relative\\dir" }) == null, "data folder must be rooted");
             var options = HostedOptions.Parse(new[] { "--hosted", "--data", @"C:\Users\x\STK\Data\winput-lan\", "--parent", "1234", "--show" });
             Assert(options != null && options.DataDirectory == @"C:\Users\x\STK\Data\winput-lan" && options.ParentId == 1234 && options.ShowOnStart, "full hosted command line");
-            // A task run without parameters leaves the $(ArgN) placeholders; they must not break parsing.
+            // Unfilled $(ArgN) placeholders must not break parsing.
             options = HostedOptions.Parse(new[] { "--hosted", "--data", @"D:\data", "--parent", "$(Arg0)", "$(Arg1)" });
             Assert(options != null && options.ParentId == 0 && !options.ShowOnStart, "unfilled task placeholders are ignored");
             options = HostedOptions.Parse(new[] { "--HOSTED", "--data", @"D:\data", "--parent", "-5", "--hidden" });
             Assert(options != null && options.ParentId == 0 && !options.ShowOnStart, "invalid parent and --hidden");
-            Assert(HostedOptions.TaskArguments(@"D:\data\") == "--hosted --data \"D:\\data\" --parent $(Arg0) $(Arg1)", "task arguments");
+            options = HostedOptions.Parse(new[] { "--hosted", "--admin-state", "--parent", "1234", "--show" });
+            Assert(options != null && options.DataDirectory == null && options.ParentId == 1234 && options.ShowOnStart, "elevated run uses the admin-only settings");
+            Assert(HostedOptions.Parse(new[] { "--hosted", "--admin-state", "--data", @"D:\data" }) == null, "elevated run takes no data folder");
+            Assert(HostedOptions.TaskArguments == "--task $(Arg0) $(Arg1)", "task arguments are the launcher's two values only");
+            Assert(HostedOptions.SecureLauncher(@"C:\Program Files") == @"C:\Program Files\Winput LAN (SwissTechKnife)\app\WinputLan.Launcher.exe", "launcher path");
             Assert(HostedOptions.RuntimeExecutable(@"D:\data") == @"D:\data\runtime\WinputLan.Hosted.exe", "runtime copy path");
             string data;
             Assert(HostedOptions.ParseAdminAction(new[] { "--hosted-admin", "enable", "--data", @"D:\data" }, out data) == "enable" && data == @"D:\data", "admin enable");
@@ -626,6 +630,8 @@ namespace WinputLan.Tests
             Assert(HostedOptions.ParseAdminAction(new[] { "--hosted-admin", "format", "--data", @"D:\data" }, out data) == null, "unknown admin action");
             Assert(HostedOptions.ParseAdminAction(new[] { "--hosted-admin", "enable" }, out data) == null, "admin action requires data");
             Assert(HostedOptions.ParseAdminAction(new[] { "--hosted", "--data", @"D:\data" }, out data) == null, "hosted run is not an admin action");
+            Assert(HostedOptions.ParseAdminAction(new[] { "--hosted", "--admin-state", "--hosted-admin", "enable", "--data", @"D:\data" }, out data) == null && data == null, "admin action is only the first argument");
+            Assert(HostedOptions.ParseAdminAction(new[] { "--hosted-admin", "enable", "--data", @"D:\data", "--show" }, out data) == null, "admin action takes nothing else");
         }
 
         private static void TestUpdateSchedule()

@@ -92,17 +92,24 @@ internal sealed class AppDeployment
         }
     }
 
-    /// <summary>The admin-only copy the elevated task runs, when it exists and matches this package.</summary>
+    /// <summary>
+    /// The task runs the launcher of the admin-only copy and that copy matches this package. A task of an older
+    /// version runs the app itself: it is never started, and the page asks for the confirmation again.
+    /// </summary>
     public bool SecureCopyIsCurrent(string taskExecutable) =>
-        string.Equals(Path.GetFullPath(taskExecutable), Path.GetFullPath(HostedContract.SecureExecutable), StringComparison.OrdinalIgnoreCase)
+        RunsLauncher(taskExecutable, HostedContract.SecureLauncher)
+        && SameBuild(Path.Combine(Path.GetDirectoryName(PackageExecutable)!, HostedContract.LauncherName), HostedContract.SecureLauncher)
         && SameBuild(PackageExecutable, HostedContract.SecureExecutable);
+
+    internal static bool RunsLauncher(string taskExecutable, string launcher) =>
+        string.Equals(taskExecutable, launcher, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when the hosted firewall rule allows <paramref name="executable"/> (read-only, no elevation).</summary>
     public static bool FirewallAllows(string executable)
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo("netsh.exe",
+            using var process = Process.Start(new ProcessStartInfo(Path.Combine(System.Environment.SystemDirectory, "netsh.exe"),
                 $"advfirewall firewall show rule name=\"{HostedContract.FirewallRuleName}\" verbose")
             {
                 UseShellExecute = false,
@@ -122,15 +129,16 @@ internal sealed class AppDeployment
     }
 
     /// <summary>
-    /// Runs the app's elevated helper (<c>--hosted-admin enable|network</c>) from the package. Shows one UAC
-    /// prompt; only ever called after the user clicked a button. Returns null when the prompt was declined.
+    /// Runs the administrator setup of the package (<c>enable</c> or <c>network</c>). Shows one UAC prompt; only
+    /// ever called after the user clicked a button. Returns null when the prompt was declined.
     /// </summary>
     public int? RunAdminHelper(string action)
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo(PackageExecutable,
-                $"--hosted-admin {action} --data \"{_dataDirectory.TrimEnd('\\')}\"")
+            using var process = Process.Start(new ProcessStartInfo(
+                Path.Combine(Path.GetDirectoryName(PackageExecutable)!, HostedContract.SetupName),
+                $"{action} \"{_dataDirectory.TrimEnd('\\')}\"")
             {
                 UseShellExecute = true,
                 Verb = "runas",

@@ -38,6 +38,17 @@ namespace WinputLan.Runtime
             return fallback;
         }
 
+        // The settings in a folder, or null when there are none or they are not valid. Never writes.
+        public static WinputConfig TryRead(string directory)
+        {
+            try
+            {
+                var config = Deserialize(File.ReadAllText(System.IO.Path.Combine(directory, "config.json"), Encoding.UTF8));
+                return ConfigValidator.Validate(config).Count == 0 ? config : null;
+            }
+            catch { return null; }
+        }
+
         public void Save(WinputConfig config)
         {
             if (ConfigValidator.Validate(config).Count != 0) throw new InvalidDataException("Configuration is invalid.");

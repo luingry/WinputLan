@@ -43,7 +43,11 @@ namespace WinputLan
                 return;
             }
             var hostedOptions = HostedOptions.Parse(e.Args);
-            if (hostedOptions != null) { Hosted = new HostedMode(hostedOptions); DataDirectory = hostedOptions.DataDirectory; }
+            if (hostedOptions != null) { Hosted = new HostedMode(hostedOptions); DataDirectory = Hosted.DataDirectory; }
+            // Started by WinputLan.Launcher.exe with administrator rights: settings are in the admin-only folder.
+            var adminState = e.Args.Contains(HostedOptions.AdminStateArgument);
+            if (adminState && !ProcessElevation.IsCurrentElevated()) { Shutdown(HostedOptions.AdminFailedExitCode); return; }
+            if (adminState && Hosted == null) DataDirectory = ElevatedState.DirectoryFor(false);
             var startup = Hosted == null && e.Args.Any(a => string.Equals(a, StartupRegistration.StartupArgument, StringComparison.OrdinalIgnoreCase));
             if (Hosted == null) SingleInstanceGate.WaitForHandover(e.Args);
             try
@@ -73,9 +77,17 @@ namespace WinputLan
                 return;
             }
             base.OnStartup(e);
+            if (adminState)
+            {
+                if (!PrepareAdminState(e.Args)) { Shutdown(HostedOptions.AdminFailedExitCode); return; }
+            }
+            else
+            {
+                Hosted?.MigrateStandaloneData();
+                ElevatedState.Import(ElevatedState.DirectoryFor(Hosted != null), DataDirectory);
+            }
             if (Hosted != null)
             {
-                Hosted.MigrateStandaloneData();
                 Hosted.WritePidFile();
                 Hosted.WatchForExit(() => Dispatcher.BeginInvoke(new Action(ExitHosted)));
             }
@@ -83,7 +95,7 @@ namespace WinputLan
             Config = ConfigStore.LoadOrCreate();
             // Exit before binding the listener port so the elevated copy can take over.
             // Hosted never relaunches itself: the module starts it elevated through its task, never with a UAC prompt.
-            if (Hosted == null && ElevationPolicy.ShouldRelaunchElevated(Config.RunElevated, ProcessElevation.IsCurrentElevated(), e.Args) && ProcessElevation.TryRelaunchElevated(startup))
+            if (Hosted == null && ElevationPolicy.ShouldRelaunchElevated(Config.RunElevated, adminState, e.Args) && ProcessElevation.TryRelaunchElevated(startup))
             {
                 Shutdown();
                 return;
@@ -95,6 +107,23 @@ namespace WinputLan
             // Hosted: hidden until the module page's "Abrir Winput LAN" (or --show) asks for the window.
             if (Hosted != null) { if (Hosted.Options.ShowOnStart) window.Show(); else window.StartHidden(); }
             else if (startup) window.StartInTray(); else window.Show();
+        }
+
+        // The settings are created once, when the user confirmed (the UAC prompt of the standalone app, or the module's
+        // administrator setup). A task alone never creates them.
+        private static bool PrepareAdminState(string[] args)
+        {
+            try
+            {
+                ElevatedState.Prepare(DataDirectory);
+                if (Hosted == null && args.Contains(ElevationPolicy.RelaunchedArgument))
+                    ElevatedState.Seed(HostedMode.StandaloneDataDirectory, DataDirectory, args.Contains(HostedOptions.SetupStateArgument));
+                var temp = ElevatedState.TempDirectory(DataDirectory);
+                Environment.SetEnvironmentVariable("TEMP", temp);
+                Environment.SetEnvironmentVariable("TMP", temp);
+                return ElevatedState.Exists(DataDirectory);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException) { return false; }
         }
 
         // The host exited or disabled the module: same cleanup as an explicit exit, then end the process.

@@ -9,12 +9,13 @@ namespace WinputLan.Runtime
 {
     public sealed class CertificateManager
     {
+        private const string FileName = "identity.pfx.dpapi";
         private readonly string _path;
         private readonly ISecretProtector _protector;
 
         public CertificateManager(string directory, ISecretProtector protector)
         {
-            _path = Path.Combine(directory, "identity.pfx.dpapi");
+            _path = Path.Combine(directory, FileName);
             _protector = protector ?? throw new ArgumentNullException("protector");
             Directory.CreateDirectory(directory);
         }
@@ -40,6 +41,24 @@ namespace WinputLan.Runtime
                 File.WriteAllBytes(_path, _protector.Protect(pfx));
                 return new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.UserKeySet);
             }
+        }
+
+        // Copies the device identity between the settings folders of the normal and the elevated app, only when it
+        // opens as one. The certificate itself is not kept.
+        public static void CopyIdentity(string sourceDirectory, string targetDirectory, ISecretProtector protector)
+        {
+            try
+            {
+                var source = Path.Combine(sourceDirectory, FileName);
+                if (!File.Exists(source)) return;
+                var bytes = File.ReadAllBytes(source);
+                using (var certificate = new X509Certificate2(protector.Unprotect(bytes), (string)null, X509KeyStorageFlags.EphemeralKeySet))
+                    if (!certificate.HasPrivateKey) return;
+                var target = Path.Combine(targetDirectory, FileName);
+                if (File.Exists(target) && File.ReadAllBytes(target).SequenceEqual(bytes)) return;
+                File.WriteAllBytes(target, bytes);
+            }
+            catch (CryptographicException) { }
         }
 
         public static string Fingerprint(X509Certificate2 certificate)

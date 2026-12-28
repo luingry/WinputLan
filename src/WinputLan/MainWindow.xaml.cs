@@ -354,7 +354,7 @@ namespace WinputLan
                 return;
             }
             if (_isElevated) return;
-            if (ProcessElevation.TryRelaunchElevated()) { ExitFromTray(); return; }
+            if (ProcessElevation.TryRelaunchElevated(setup: true)) { ExitFromTray(); return; }
             // UAC declined: keep the setting off so the next start does not prompt unexpectedly.
             _config.RunElevated = false; try { _configStore.Save(_config); } catch { }
             _suppressElevationToggle = true; RunElevatedCheckBox.IsChecked = false; _suppressElevationToggle = false;
@@ -1161,10 +1161,13 @@ namespace WinputLan
                     }
                     if (!AskToInstallUpdate(manifest.Version)) { AddLog("github", "local", "Update", "postponed"); return; }
                     var progress = new Progress<int>(p => UpdatesButton.ToolTip = "Baixando " + p + "%");
-                    var installer = await updater.DownloadAndValidateAsync(manifest, InstalledVersion, Path.Combine(Path.GetTempPath(), "WinputLan", "updates"), progress, CancellationToken.None);
-                    UpdatesButton.ToolTip = "Instalando…"; AddLog("github", "local", "Update", "validated");
-                    // Silent Inno setup; its [Run] section relaunches the app for the signed-in user when it finishes.
-                    Process.Start(new ProcessStartInfo(installer, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                    using (var installer = await updater.DownloadAndValidateAsync(manifest, InstalledVersion, Path.Combine(Path.GetTempPath(), "WinputLan", "updates"), progress, CancellationToken.None))
+                    {
+                        UpdatesButton.ToolTip = "Instalando…"; AddLog("github", "local", "Update", "validated");
+                        // Silent Inno setup; its [Run] section relaunches the app for the signed-in user when it finishes.
+                        // The verified file stays locked until the setup has started (after the UAC prompt).
+                        Process.Start(new ProcessStartInfo(installer.Path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                    }
                     // Exit for real (not to tray) so the setup can replace the locked executable.
                     ExitFromTray();
                 }

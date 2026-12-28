@@ -408,9 +408,9 @@ internal sealed class HostedAppSupervisor : IDisposable
     /// <summary>Runs the task and waits for the app to publish its pid (the task scheduler, not us, is its parent).</summary>
     private ProcessWatch? LaunchElevated(bool show)
     {
-        var pidFile = Path.Combine(_dataDirectory, HostedContract.PidFileName);
-        try { File.Delete(pidFile); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        // Only the elevated app can write or delete this file, so an id left by an earlier run is told by its date.
+        var pidFile = HostedContract.ElevatedPidFile;
+        var before = File.GetLastWriteTimeUtc(pidFile);
 
         try
         {
@@ -431,7 +431,7 @@ internal sealed class HostedAppSupervisor : IDisposable
             }
             try
             {
-                if (File.Exists(pidFile) && int.TryParse(File.ReadAllText(pidFile).Trim(), out var pid) && pid > 0)
+                if (File.Exists(pidFile) && File.GetLastWriteTimeUtc(pidFile) != before && int.TryParse(File.ReadAllText(pidFile).Trim(), out var pid) && pid > 0)
                     return ProcessWatch.TryOpen(pid);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

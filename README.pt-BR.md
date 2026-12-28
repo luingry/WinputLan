@@ -104,6 +104,7 @@ Windows 10 ou 11 nos dois PCs, na mesma rede local. O .NET Framework 4.8 já faz
 ## Para desenvolvedores
 
 ```powershell
+# Além do .NET SDK, precisa das ferramentas de C++ (x64) do Visual Studio Build Tools para o iniciador nativo
 pwsh -File scripts/build.ps1 -Configuration Release   # build + testes
 powershell -File scripts/pack-module.ps1              # pacote do módulo do SwissTechKnife
 ```

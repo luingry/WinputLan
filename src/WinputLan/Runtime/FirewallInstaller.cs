@@ -1,4 +1,6 @@
+using System;
 using System.Diagnostics;
+using System.IO;
 using WinputLan.Core;
 
 namespace WinputLan.Runtime
@@ -6,6 +8,7 @@ namespace WinputLan.Runtime
     public static class FirewallInstaller
     {
         public const string RuleName = FirewallRule.StandaloneName;
+        public static readonly string NetshPath = Path.Combine(Environment.SystemDirectory, "netsh.exe");
 
         public static string BuildNetshArguments(string programPath, int port) { return BuildNetshArguments(programPath, port, RuleName); }
 
@@ -18,7 +21,7 @@ namespace WinputLan.Runtime
         {
             var process = Process.Start(new ProcessStartInfo
             {
-                FileName = "netsh.exe",
+                FileName = NetshPath,
                 Arguments = BuildNetshArguments(programPath, port),
                 UseShellExecute = true,
                 Verb = "runas",

@@ -3,7 +3,6 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.Serialization.Json;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using WinputLan.Core;
@@ -26,32 +25,17 @@ namespace WinputLan.Runtime
             using (var stream = new MemoryStream(bytes)) return (ReleaseManifest)serializer.ReadObject(stream);
         }
 
-        public Task<string> DownloadAndValidateAsync(ReleaseManifest manifest, string currentVersion, string destinationDirectory, CancellationToken cancellationToken)
+        public Task<VerifiedInstaller> DownloadAndValidateAsync(ReleaseManifest manifest, string currentVersion, string destinationDirectory, CancellationToken cancellationToken)
         {
             return DownloadAndValidateAsync(manifest, currentVersion, destinationDirectory, null, cancellationToken);
         }
 
-        public async Task<string> DownloadAndValidateAsync(ReleaseManifest manifest, string currentVersion, string destinationDirectory, IProgress<int> percent, CancellationToken cancellationToken)
+        public async Task<VerifiedInstaller> DownloadAndValidateAsync(ReleaseManifest manifest, string currentVersion, string destinationDirectory, IProgress<int> percent, CancellationToken cancellationToken)
         {
             string reason;
             if (!ReleaseManifestValidator.TryValidate(manifest, currentVersion, out reason)) throw new InvalidDataException(reason);
             var bytes = await ReadPinnedBytesAsync(new Uri(manifest.AssetUrl), AssetMaxBytes, percent, cancellationToken).ConfigureAwait(false);
-            using (var sha = SHA256.Create())
-            {
-                var hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", string.Empty);
-                if (!string.Equals(hash, manifest.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Asset SHA-256 does not match the manifest.");
-            }
-            Directory.CreateDirectory(destinationDirectory);
-            var tempPath = Path.Combine(destinationDirectory, manifest.AssetName + ".download");
-            var finalPath = Path.Combine(destinationDirectory, manifest.AssetName);
-            try
-            {
-                File.WriteAllBytes(tempPath, bytes);
-                if (File.Exists(finalPath)) File.Delete(finalPath);
-                File.Move(tempPath, finalPath);
-                return finalPath;
-            }
-            finally { if (File.Exists(tempPath)) File.Delete(tempPath); }
+            return VerifiedInstaller.Store(bytes, manifest.Sha256, destinationDirectory, manifest.AssetName);
         }
 
         private async Task<byte[]> ReadPinnedBytesAsync(Uri initialUri, int maxBytes, IProgress<int> percent, CancellationToken cancellationToken)
