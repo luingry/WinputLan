@@ -10,6 +10,12 @@ namespace WinputLan.Runtime
     public sealed class CertificateManager
     {
         private const string FileName = "identity.pfx.dpapi";
+        private const int MaxBytes = 64 * 1024;
+        // What DPAPI answers for content that will never open. Anything else may pass.
+        private const int ErrorInvalidData = unchecked((int)0x8007000D);
+        private const int ErrorInvalidParameter = unchecked((int)0x80070057);
+        private const int BadData = unchecked((int)0x80090005);
+        private const int BadKeyState = unchecked((int)0x8009000B);
         private readonly string _path;
         private readonly ISecretProtector _protector;
 
@@ -20,28 +26,53 @@ namespace WinputLan.Runtime
             Directory.CreateDirectory(directory);
         }
 
+        // Other PCs trust this one by its identity, so a new one is created only when there is none, or when neither
+        // the file nor its backup opens. A file that cannot be read, or decrypted right now, throws instead.
+        // Dispose the certificate when done: its private key sits in a key container of Windows until then.
         public X509Certificate2 LoadOrCreate()
         {
-            if (File.Exists(_path))
+            var content = DurableFile.Read(_path, MaxBytes);
+            var certificate = Open(content);
+            if (certificate != null)
             {
-                try
-                {
-                    var bytes = _protector.Unprotect(File.ReadAllBytes(_path));
-                    return new X509Certificate2(bytes, (string)null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.PersistKeySet);
-                }
-                catch { /* corrupt identity fails safe by creating a new identity */ }
+                if (!File.Exists(_path + DurableFile.BackupSuffix)) DurableFile.Write(_path + DurableFile.BackupSuffix, content, false);
+                return certificate;
             }
+            if (content != null) DurableFile.KeepInvalid(_path);
+            var backup = DurableFile.Read(_path + DurableFile.BackupSuffix, MaxBytes);
+            certificate = Open(backup);
+            if (certificate != null) { DurableFile.Write(_path, backup, false); return certificate; }
+
             using (var rsa = RSA.Create(2048))
             {
                 var request = new CertificateRequest("CN=WinputLan local identity", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
                 request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
                 request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, false));
-                var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(5));
-                var pfx = certificate.Export(X509ContentType.Pfx);
-                File.WriteAllBytes(_path, _protector.Protect(pfx));
-                return new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.PersistKeySet | X509KeyStorageFlags.UserKeySet);
+                using (var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(5)))
+                {
+                    var pfx = created.Export(X509ContentType.Pfx);
+                    var identity = _protector.Protect(pfx);
+                    DurableFile.Write(_path, identity, false);
+                    DurableFile.Write(_path + DurableFile.BackupSuffix, identity, false);
+                    return Import(pfx);
+                }
             }
         }
+
+        // Null when there is nothing or it is not an identity of this user.
+        private X509Certificate2 Open(byte[] content)
+        {
+            if (content == null || content.Length == 0) return null;
+            byte[] pfx;
+            try { pfx = _protector.Unprotect(content); }
+            catch (CryptographicException ex) when (ex.HResult == ErrorInvalidData || ex.HResult == ErrorInvalidParameter || ex.HResult == BadData || ex.HResult == BadKeyState) { return null; }
+            try { return Import(pfx); }
+            catch (CryptographicException) { return null; }
+        }
+
+        // Without PersistKeySet the key container goes away with the certificate. An ephemeral key would need none,
+        // but Windows' TLS cannot use one here.
+        private static X509Certificate2 Import(byte[] pfx) { return new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.UserKeySet); }
 
         // Copies the device identity between the settings folders of the normal and the elevated app, only when it
         // opens as one. The certificate itself is not kept.
@@ -49,14 +80,12 @@ namespace WinputLan.Runtime
         {
             try
             {
-                var source = Path.Combine(sourceDirectory, FileName);
-                if (!File.Exists(source)) return;
-                var bytes = File.ReadAllBytes(source);
+                var bytes = DurableFile.Read(Path.Combine(sourceDirectory, FileName), MaxBytes);
+                if (bytes == null) return;
                 using (var certificate = new X509Certificate2(protector.Unprotect(bytes), (string)null, X509KeyStorageFlags.EphemeralKeySet))
                     if (!certificate.HasPrivateKey) return;
                 var target = Path.Combine(targetDirectory, FileName);
-                if (File.Exists(target) && File.ReadAllBytes(target).SequenceEqual(bytes)) return;
-                File.WriteAllBytes(target, bytes);
+                if (!(DurableFile.Read(target, MaxBytes) ?? new byte[0]).SequenceEqual(bytes)) DurableFile.Write(target, bytes, true);
             }
             catch (CryptographicException) { }
         }

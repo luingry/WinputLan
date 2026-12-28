@@ -1,6 +1,6 @@
 {
   "id": "winput-lan",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "entryAssembly": "WinputLan.Module.dll",
   "entryType": "WinputLan.Module.WinputLanModule",
   "sdkVersion": 1,
@@ -8,6 +8,16 @@
   "loadMode": "memory",
   "window": true,
   "releaseNotes": [
+    {
+      "version": "0.8.0",
+      "notes": [
+        "Update Winput LAN on both PCs. PCs that already know each other keep connecting; pairing with a code needs this version on both.",
+        "Pairing with a code uses a stronger key exchange. The code still has 6 characters and the controlled PC still asks you to confirm.",
+        "Administrator mode runs from a protected folder with its own protected settings. If it was on, Windows asks for one new confirmation; the app works without it until then.",
+        "If a known PC's identity changes, the app keeps the pairing and tells you, instead of erasing it.",
+        "More reliable: settings and known PCs survive a busy or damaged file, known PCs connect while wrong codes are being limited, and a slow start as administrator no longer opens the app repeatedly."
+      ]
+    },
     {
       "version": "0.7.1",
       "notes": [

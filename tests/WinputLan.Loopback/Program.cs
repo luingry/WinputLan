@@ -42,6 +42,7 @@ namespace WinputLan.Loopback
                     await StabilityTests.RunAsync(targetCertificate, controllerCertificate).ConfigureAwait(false);
                     await PairingTests.RunAsync(targetCertificate, controllerCertificate, otherCertificate).ConfigureAwait(false);
                     AdminModeTests.Run(Path.Combine(root, "admin"));
+                    PersistenceTests.Run(root);
                     VerifyBackgroundPreferencePersistence(Path.Combine(root, "config"));
                     await InvalidCodeDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
                     await CertificateSubstitutionProofDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
@@ -369,11 +370,15 @@ namespace WinputLan.Loopback
                     var listen = target.ListenOnceAsync(port, targetCert, null, true, token); await Task.Delay(50, token).ConfigureAwait(false);
                     controllerPairing.StartRequest(targetPairing.AccessCode); await controller.ConnectAsync("127.0.0.1", port, controllerCert, null, true, token).ConfigureAwait(false);
                     await WaitAsync(prompted.Task, token, "target prompt missing").ConfigureAwait(false); targetPairing.AcceptPending(); await WaitAsync(paired.Task, token, "controller acceptance missing").ConfigureAwait(false);
+                    // A failure while handling one frame must end neither the injection thread nor the process.
+                    var failures = 1;
+                    receiver.InputAudited += (kind, status) => { if (Interlocked.Decrement(ref failures) == 0) throw new InvalidOperationException("frame failure"); };
                     Func<Task> sendRawKey = () => controller.SendAsync(FrameType.Input, FrameCodec.EncodeInput(InputEvent.Key(InputKind.KeyDown, 0x41, 0, 0, DateTime.UtcNow.Ticks)), token);
 
                     // 1. A fresh session is unfocused: raw input, even from the paired controller, is discarded.
                     await sendRawKey().ConfigureAwait(false); await sendRawKey().ConfigureAwait(false);
                     await Task.Delay(300, token).ConfigureAwait(false);
+                    if (Volatile.Read(ref failures) >= 0) throw new InvalidOperationException("The frame after a failed one was not handled.");
                     if (sink.Published != 0) throw new InvalidOperationException("Target injected input before the controller announced focus.");
 
                     // 2. The router announces focus before its first input, so nothing it sends is lost.

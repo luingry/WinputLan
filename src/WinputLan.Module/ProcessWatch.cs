@@ -1,4 +1,6 @@
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace WinputLan.Module;
@@ -30,7 +32,43 @@ internal sealed class ProcessWatch : IDisposable
         return raw == IntPtr.Zero ? null : new ProcessWatch(processId, new ProcessHandleWait(raw));
     }
 
+    /// <summary>
+    /// The process whose id is in <paramref name="pidFile"/>, when it still runs from one of
+    /// <paramref name="executables"/> (an id may have been given to another program since).
+    /// </summary>
+    public static ProcessWatch? TryOpenPublished(string pidFile, IReadOnlyList<string> executables)
+    {
+        int pid;
+        try
+        {
+            if (!File.Exists(pidFile) || !int.TryParse(File.ReadAllText(pidFile).Trim(), out pid) || pid <= 0)
+                return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        var watch = TryOpen(pid);
+        if (watch is null)
+            return null;
+        if (!watch.HasExited && watch.ExecutablePath is { } path && executables.Contains(path, StringComparer.OrdinalIgnoreCase))
+            return watch;
+        watch.Dispose();
+        return null;
+    }
+
     public bool HasExited => _handle.WaitOne(0);
+
+    /// <summary>Full path of the process image, or null when it cannot be read.</summary>
+    public string? ExecutablePath
+    {
+        get
+        {
+            var path = new StringBuilder(1024);
+            var length = path.Capacity;
+            return QueryFullProcessImageName(_handle.SafeWaitHandle, 0, path, ref length) ? path.ToString() : null;
+        }
+    }
 
     /// <summary>-1 while running, or once disposed (the exit callback can race a Stop() that disposed the watch).</summary>
     public int ExitCode
@@ -69,6 +107,10 @@ internal sealed class ProcessWatch : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageName(SafeWaitHandle process, uint flags, StringBuilder path, ref int length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

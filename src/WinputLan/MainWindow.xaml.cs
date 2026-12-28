@@ -245,6 +245,7 @@ namespace WinputLan
             _uipiTimer?.Stop();
             _inbound?.Dispose();
             _transport.Dispose();
+            _certificate?.Dispose();
             _hotkeys?.Dispose();
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
             try { _configStore?.Save(_config); } catch { }
@@ -960,8 +961,11 @@ namespace WinputLan
 
         private void Transport_StateChanged(PeerConnectionState state, string detail)
         {
-            Dispatcher.Invoke(() =>
+            // Raised while the transport holds its lock, which the UI thread may be waiting for: never wait for the UI here.
+            Action update = () =>
             {
+                // By the time a queued notice runs, the session it announced may be gone.
+                if (state == PeerConnectionState.Connected && _transport.State != PeerConnectionState.Connected) return;
                 // A lost session must hand the pinned cursor and keyboard back to this machine immediately.
                 if (state != PeerConnectionState.Connected && _remoteActive) SetInputTarget(false);
                 // RenderMachines below removes the hooks, unless they stay armed for the next edge touch.
@@ -970,7 +974,8 @@ namespace WinputLan
                 if (state != PeerConnectionState.Connected) _edgeAnnounced = false; else AnnounceEdgeSetting();
                 RenderMachines();
                 AddLog("remote", "local", "Transport", state.ToString());
-            });
+            };
+            if (Dispatcher.CheckAccess()) update(); else Dispatcher.BeginInvoke(DispatcherPriority.Send, update);
         }
 
         private void UpdateAccessCode(string code)
@@ -1013,7 +1018,8 @@ namespace WinputLan
             Activate(); Topmost = true; Topmost = false;
             RequestingMachineText.Text = string.IsNullOrWhiteSpace(request.DisplayName) ? "Máquina solicitante" : request.DisplayName;
             RequestingAddressText.Text = "IP solicitante: " + (request.RemoteEndpoint ?? "rede local");
-            AcceptPairButton.Focus(); AddLog("remote", "local", "Access", "approval-requested");
+            // Not the accept button: Enter or Space typed as the window comes up must not answer the request.
+            TargetApprovalPanel.Focus(); AddLog("remote", "local", "Access", "approval-requested");
         }
 
         private void StopControllerCapture()

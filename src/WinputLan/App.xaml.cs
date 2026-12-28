@@ -15,6 +15,7 @@ namespace WinputLan
         public static HostedMode Hosted { get; private set; }
         // Settings, device identity and WebView2 profile: %LOCALAPPDATA%\WinputLan, or the module data folder when hosted.
         public static string DataDirectory { get; private set; } = HostedMode.StandaloneDataDirectory;
+        private const int SettingsUnavailableExitCode = 6;
         private SingleInstanceGate _instance;
         private bool _exiting;
 
@@ -92,7 +93,15 @@ namespace WinputLan
                 Hosted.WatchForExit(() => Dispatcher.BeginInvoke(new Action(ExitHosted)));
             }
             ConfigStore = new AppConfigStore(DataDirectory);
-            Config = ConfigStore.LoadOrCreate();
+            try { Config = ConfigStore.LoadOrCreate(); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // Hosted: the module starts the app again and shows when it gives up.
+                if (Hosted == null) MessageBox.Show("Não foi possível ler as configurações do Winput LAN, então ele não foi aberto para não perder seus PCs reconhecidos. Tente abrir de novo em instantes.\n\n" + ex.Message,
+                    "Winput LAN", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(SettingsUnavailableExitCode);
+                return;
+            }
             // Exit before binding the listener port so the elevated copy can take over.
             // Hosted never relaunches itself: the module starts it elevated through its task, never with a UAC prompt.
             if (Hosted == null && ElevationPolicy.ShouldRelaunchElevated(Config.RunElevated, adminState, e.Args) && ProcessElevation.TryRelaunchElevated(startup))

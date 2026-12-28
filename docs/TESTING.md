@@ -6,6 +6,7 @@
 
 - frame and input binary round trips plus malformed bounds;
 - transcript, pin code and HKDF compatibility, plus access-proof certificate-substitution and purpose/replay rejection;
+- SRP-6a against the RFC 5054 appendix B vectors, wrong codes, invalid public values, key confirmation and the per-address attempt limit;
 - DPAPI abstraction round trip and corrupt pin fail-safe;
 - queue capacity, mouse-only coalescing, and key/button order;
 - queue signal integrity after coalesce/clear, LAN IP selection, latency-window throttling, and audit-log rate limiting;
@@ -17,7 +18,7 @@
 - capped reconnect backoff.
 
 The net48 loopback harness starts two independent transports and certificates.
-It proves that a wrong high-entropy code/proof produces no target prompt, a
+It proves that a wrong code produces no target prompt, a
 correct code can be denied, target cancellation clears its passive prompt and
 prevents late acceptance, target approval creates a controller-send/target-receive
 session, and a new session works after closure. It rejects forbidden target input and measures
@@ -28,10 +29,26 @@ physical keyboard or mouse and is not evidence for two-PC Wi-Fi latency.
 It also round-trips the persisted background preference and asserts the
 close/explicit-Exit lifecycle decisions, including exactly-once cleanup.
 
+`PairingTests` pairs over the real transport: right and wrong code, a relay with
+other certificates, a target that cannot prove the code, older peers, a trusted
+reconnect while codes are limited, stalled peers and the connection limits.
+`PersistenceTests` covers locked, invalid and large settings and identity files
+and counts the key containers left by opening the identity.
+
+`AdminModeTests` covers administrator mode without administrator rights. The
+native programs run in temporary folders against a stub (the harness itself under
+the app's name): accepted and refused command lines, the environment the app
+receives, and the installation of a verified, changed or incomplete package. The
+`*-test.exe` builds only skip what needs an administrator; the shipped launcher is
+checked to refuse a folder that users can change. Without the native programs
+(`scripts/build-launcher.ps1`) this part reports `LAUNCHER SKIPPED`. UAC prompts,
+scheduled tasks, firewall rules and folder permissions need the manual check below.
+
 ## Commands
 
 ```powershell
 dotnet build WinputLan.sln -c Release
+powershell -File scripts/build-launcher.ps1   # needs the Visual Studio C++ x64 tools
 dotnet run --project tests/WinputLan.Tests/WinputLan.Tests.csproj -c Release --no-build
 tests/WinputLan.Loopback/bin/Release/net48/WinputLan.Loopback.exe
 ```
@@ -41,6 +58,25 @@ environment. Full screenshot capture is environment-dependent; the source
 UI, accessibility names, keyboard focus triggers, and generated direction
 assets are checked into the repo. Physical two-PC input acceptance, UIPI/UAC,
 and signed-update acceptance remain release-gate work.
+
+## Manual check of administrator mode
+
+With the SwissTechKnife module (repeat 2, 4 and 5 with the installed standalone app,
+whose task is `Winput LAN`):
+
+1. Update from a version with the option on. The app must run without administrator
+   rights and the module page must ask for the confirmation. Confirm it: one UAC
+   prompt, then the app controls Task Manager.
+2. `schtasks /Query /TN "Winput LAN (SwissTechKnife)" /XML` shows
+   `app\WinputLan.Launcher.exe` with `--task $(Arg0) $(Arg1)`; `icacls` on
+   `%ProgramFiles%\Winput LAN (SwissTechKnife)` shows full access for SYSTEM and
+   Administrators only.
+3. Restart SwissTechKnife: the app starts elevated without a prompt, and the PCs
+   paired before are still recognized.
+4. Pair another PC while elevated, turn the option off: the app restarts without
+   administrator rights, the new PC is still recognized and the task is gone.
+5. Open the report window while elevated and send a report.
+6. Decline the UAC prompt once: the option stays off and nothing is installed.
 
 ## Stability regressions (0.3.17)
 

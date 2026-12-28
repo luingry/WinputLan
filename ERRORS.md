@@ -1,5 +1,26 @@
 # Errors and prevention
 
+## 2026-12-28 - Uma chave privada nova no perfil do Windows a cada abertura
+
+- Sintoma: `%APPDATA%\Microsoft\Crypto\Keys` crescia um arquivo a cada início do app (centenas no PC de desenvolvimento).
+- Causa raiz: `X509Certificate2` com `PersistKeySet` importa a chave para um contêiner novo, que ninguém apaga. Conferido contando os arquivos antes e depois de abrir o mesmo PFX com cada combinação de opções: com `PersistKeySet` sobra 1, sem ela 0.
+- Solução (0.8.0): importar com `UserKeySet` apenas e descartar o certificado ao sair. `EphemeralKeySet` não cria arquivo, mas o TLS do .NET Framework não aceita essa chave como identidade.
+- Prevenção: `PersistenceTests` conta os contêineres. Um processo encerrado à força ainda deixa um. As cópias antigas continuam no perfil: não há como saber com segurança, pelo nome, a qual programa cada uma pertence.
+
+## 2026-12-28 - Configurações ou identidade substituídas por causa de um erro de leitura
+
+- Sintoma: PCs reconhecidos sumiam depois de um início em que outro programa segurava `config.json`, ou com muitos PCs vinculados.
+- Causa raiz: `LoadOrCreate` tratava qualquer exceção como "arquivo corrompido" e gravava os padrões (ou uma identidade nova) por cima. Além disso, o limite de 16.384 caracteres valia só na leitura, então o app gravava um arquivo que depois recusava.
+- Solução (0.8.0): `DurableFile` separa ausente, ilegível (tenta por 1 s e depois falha sem gravar) e inválido (usa `.bak` e guarda o original em `.invalid`); gravação por arquivo temporário e `File.Replace`; o mesmo limite, de 1 MB, na leitura e na gravação.
+- Prevenção: só criar um arquivo novo quando o antigo não existe ou foi lido e não é válido.
+
+## 2026-12-28 - Motivo real de uma falha de vínculo trocado por mensagem genérica
+
+- Sintoma: ao ser recusado, o controlador mostrava só que a conexão terminou, não o motivo (código errado, versão antiga, tentar mais tarde).
+- Causa raiz: `PairingCoordinator.Fail` avisava o motivo e desconectava; a mudança de estado da desconexão gerava um segundo aviso, genérico, que ficava na tela.
+- Solução (0.8.0): só o primeiro motivo de cada tentativa é informado.
+- Prevenção: `PairingTests` confere a mensagem de cada recusa.
+
 ## 2026-12-28 - Testes do serviço de relatos falhavam com o miniflare 5
 
 - Sintoma: ao atualizar o `miniflare` para a versão 5, os 7 testes com D1 falhavam com `MiniflareCoreError [ERR_VALIDATION]: Unexpected options passed to new Miniflare() constructor` (`modules`, `script`, `compatibilityDate`, `d1Databases`). No Node 20, a falha é outra: `TypeError` em `undici/lib/interceptor/decompress.js` (zstd).

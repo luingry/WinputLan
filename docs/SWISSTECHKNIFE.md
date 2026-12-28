@@ -28,11 +28,11 @@ app/WinputLan.Core.dll, Microsoft.Web.WebView2.*.dll, app/runtimes/win-*/native/
 - Data (config, pairings, device identity `identity.pfx.dpapi`, WebView2 report profile) lives in the module data folder. The first hosted run copies `config.json` and the identity from `%LOCALAPPDATA%\WinputLan` once (marker `.migrated`), so paired PCs keep recognizing this one. The standalone files are never modified.
 - No tray icon, no update check/install, no Run-key or logon-task registration, no "continue in background" option: closing the window only hides it; the module page's **Abrir Winput LAN** brings it back.
 - Exits (normal cleanup) when the module sets `Local\WinputLan.Hosted.Exit` or the host process ends.
-- Same single-instance mutex as the standalone app (`Local\WinputLan.<sid>.Instance`): standalone and hosted never run together. A hosted start that loses the mutex exits with code 3; the module shows **Aberto fora do SwissTechKnife** and takes over when the standalone app exits.
+- Same single-instance mutex as the standalone app (`Local\WinputLan.<sid>.Instance`): standalone and hosted never run together. A hosted start that loses the mutex exits with code 3; the module shows **Aberto fora do SwissTechKnife** and takes over when the standalone app exits. Before starting anything, the module checks whether an app already runs (its activation event exists); if it is its own app, found by the published pid and file path, the module watches it instead of starting another.
 - Writes its pid to `hosted.pid` in its settings folder (the module needs it when the task scheduler started the process).
 - Started through the elevated task, it gets `--admin-state` instead of `--data`: the settings folder is then `%ProgramFiles%\Winput LAN (SwissTechKnife)\data\<user sid>\` (see *Elevation*).
 
-Exit codes the module understands: `3` another instance runs, `4` restart requested (administrator control changed), anything else unexpected is a crash (restarted after 0/1/2 s, at most 3 times a minute, then **Parado** until the user opens it).
+Exit codes the module understands: `3` another instance runs, `4` restart requested (administrator control changed), anything else unexpected (such as `6`, settings that could not be read) is a crash (restarted after 0/1/2 s, at most 3 times a minute, then **Parado** until the user opens it).
 
 Standalone behavior is unchanged when `--hosted` is absent.
 

@@ -176,8 +176,10 @@ namespace WinputLan.Core
 
         private static bool IsSaneRect(PixelRect rect)
         {
-            return !rect.IsEmpty && Math.Abs(rect.Left) <= MaxLayoutCoordinate && Math.Abs(rect.Top) <= MaxLayoutCoordinate && Math.Abs(rect.Right) <= MaxLayoutCoordinate && Math.Abs(rect.Bottom) <= MaxLayoutCoordinate;
+            return !rect.IsEmpty && IsSaneCoordinate(rect.Left) && IsSaneCoordinate(rect.Top) && IsSaneCoordinate(rect.Right) && IsSaneCoordinate(rect.Bottom);
         }
+
+        private static bool IsSaneCoordinate(int value) { return value >= -MaxLayoutCoordinate && value <= MaxLayoutCoordinate; }
 
         private static void WriteRect(byte[] target, int offset, PixelRect rect)
         {

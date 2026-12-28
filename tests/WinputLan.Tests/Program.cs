@@ -451,6 +451,17 @@ namespace WinputLan.Tests
             Assert(!EdgePortal.TryDecodeLayout(new byte[1], out decodedLayout) && !EdgePortal.TryDecodeLayout(new byte[] { 2, 0 }, out decodedLayout) && !EdgePortal.TryDecodeLayout(new byte[1 + 17], out decodedLayout) && !EdgePortal.TryDecodeLayout(null, out decodedLayout), "malformed layouts are rejected");
             var tooMany = new byte[1 + 17 * 17]; tooMany[0] = 17;
             Assert(!EdgePortal.TryDecodeLayout(tooMany, out decodedLayout), "too many monitors are rejected");
+            // The smallest integer has no absolute value; every coordinate far off is just rejected.
+            for (var coordinate = 0; coordinate < 4; coordinate++)
+                foreach (var value in new[] { int.MinValue, int.MaxValue })
+                {
+                    var portal = EdgePortal.EncodePortal(ScreenEdge.Left, 5, side);
+                    Array.Copy(BitConverter.GetBytes(value), 0, portal, 4 + coordinate * 4, 4);
+                    Assert(!EdgePortal.TryDecodePortal(portal, out edge, out place, out decodedMonitor), "out of range portal monitor is rejected");
+                    var layout = EdgePortal.EncodeLayout(layoutMonitors);
+                    Array.Copy(BitConverter.GetBytes(value), 0, layout, 1 + coordinate * 4, 4);
+                    Assert(!EdgePortal.TryDecodeLayout(layout, out decodedLayout), "out of range layout is rejected");
+                }
             // Arrangement: a 2560x1440 primary with a 1920x1080 monitor on its left, and a 1920x1200 notebook.
             var main = new EdgeMonitor { Right = 2560, Bottom = 1440, Primary = true };
             var second = new EdgeMonitor { Left = -1920, Top = 360, Right = 0, Bottom = 1440 };
