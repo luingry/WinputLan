@@ -2,7 +2,7 @@
   "name": "winputlan-bug-reports",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.19" },
   "scripts": { "test": "node --test test/*.test.js", "preview:email": "node scripts/preview-email.mjs", "dev": "wrangler dev", "deploy": "wrangler deploy" },
   "devDependencies": { "wrangler": "4.177.0", "miniflare": "5.20261217.1" }
 }

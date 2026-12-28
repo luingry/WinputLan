@@ -26,7 +26,7 @@ O serviço foi provisionado pelo plugin Cloudflare. Secrets permanecem no Worker
 
 As notificações usam `winputlan-feedback@luingry.com.br` como remetente e a caixa do proprietário já verificada como destino interno. Esse destino é o mesmo usado pelo Email Routing do alias. Não é necessário verificar o alias para o envio ativo. O alias também foi cadastrado como destination address e permanece pendente; sua confirmação é opcional, caso futuramente se queira enviar diretamente ao alias em vez da caixa principal.
 
-Para manutenção com Wrangler, usar Node.js 22 ou mais recente na pasta `services/bug-reports`. A configuração local `wrangler.production.jsonc` é privada e ignorada pelo Git: contém somente a restrição do binding ao destinatário verificado. Em um checkout novo, copiar `wrangler.jsonc` para esse arquivo e ajustar `send_email[0].destination_address` para a caixa verificada do proprietário. O arquivo público usa o alias como exemplo; não publicar endereços pessoais no Git.
+Para manutenção com Wrangler, usar Node.js 22.19 ou mais recente na pasta `services/bug-reports`. A configuração local `wrangler.production.jsonc` é privada e ignorada pelo Git: contém somente a restrição do binding ao destinatário verificado. Em um checkout novo, copiar `wrangler.jsonc` para esse arquivo e ajustar `send_email[0].destination_address` para a caixa verificada do proprietário. O arquivo público usa o alias como exemplo; não publicar endereços pessoais no Git.
 
 ```powershell
 npm ci
