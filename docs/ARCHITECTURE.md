@@ -13,14 +13,17 @@ pairing, config validation, queue, hotkey, privacy log, SemVer, and backoff
 logic. The WPF project is net48 and owns Win32 hooks, SendInput, DPAPI,
 certificates, sockets, firewall, updater, and the UI.
 
-There is no service process and no elevation requirement. A listener uses the
-single configured TCP port. A connection is `TcpClient.NoDelay` plus `SslStream`
+There is no service process and no elevation requirement. The optional
+administrator mode starts through `src/WinputLan.Launcher`, two small native
+programs (see `SWISSTECHKNIFE.md`, *Elevation*). A listener uses the
+single configured TCP port and serves several connections at a time, one of them
+the session (`InboundConnections`). A connection is `TcpClient.NoDelay` plus `SslStream`
 with TLS 1.2 and client certificates on both sides. Frame reading runs off the
 connect caller; a three-second heartbeat is sent while connected and
 the link drops after nine seconds without an acknowledgement. Access sessions
-remain explicit: the controlled PC displays its IP above a renewable 80-bit,
-16-character Base32 code. PairingCoordinator uses a challenge-response HMAC
-over both certificate fingerprints and fresh nonces before exposing a passive
+remain explicit: the controlled PC displays its IP above a renewable
+six-character code. PairingCoordinator runs an SRP-6a exchange bound to both
+certificate fingerprints and fresh nonces before exposing a passive
 approval popup, then validates a distinct acceptance proof before authorizing
 the controller. The displayed IP is selected from an Up,
 routed Ethernet/Wi-Fi IPv4 interface; loopback and APIPA are excluded. Each

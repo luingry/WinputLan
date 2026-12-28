@@ -20,6 +20,7 @@ namespace WinputLan.Loopback
         [STAThread]
         private static void Main(string[] args)
         {
+            if (AdminModeTests.RunStub(args)) return;
             if (args.Contains("--report-runtime-test")) { BugReportTests.Runtime(); return; }
             if (args.Contains("--report-test")) { BugReportTests.Run(); return; }
             if (args.Length > 0 && args[0] == "--instance-test") { SingleInstanceTests.RunChild(args); return; }
@@ -31,13 +32,17 @@ namespace WinputLan.Loopback
         private static async Task RunAsync()
         {
             var root = Path.Combine(Path.GetTempPath(), "WinputLan-loopback-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
-            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+            using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
             {
                 try
                 {
                     var targetCertificate = new CertificateManager(Path.Combine(root, "target"), new DpapiSecretProtector()).LoadOrCreate();
                     var controllerCertificate = new CertificateManager(Path.Combine(root, "controller"), new DpapiSecretProtector()).LoadOrCreate();
+                    var otherCertificate = new CertificateManager(Path.Combine(root, "other"), new DpapiSecretProtector()).LoadOrCreate();
                     await StabilityTests.RunAsync(targetCertificate, controllerCertificate).ConfigureAwait(false);
+                    await PairingTests.RunAsync(targetCertificate, controllerCertificate, otherCertificate).ConfigureAwait(false);
+                    AdminModeTests.Run(Path.Combine(root, "admin"));
+                    PersistenceTests.Run(root);
                     VerifyBackgroundPreferencePersistence(Path.Combine(root, "config"));
                     await InvalidCodeDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
                     await CertificateSubstitutionProofDoesNotPromptAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
@@ -55,7 +60,7 @@ namespace WinputLan.Loopback
                     await RecognizedMachineResumesWithApprovalOnlyAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
                     await UnfocusedInputIsDiscardedAsync(targetCertificate, controllerCertificate, cts.Token).ConfigureAwait(false);
                     Console.WriteLine("FOCUS GATE PASS: target injects nothing before focus or after unfocus, releases still apply, router announces focus before first input");
-                    Console.WriteLine("RESUME PASS: shared trust key, names exchanged, recognized request needs only approval; untrusted, wrong key and changed certificate fall back to code");
+                    Console.WriteLine("RESUME PASS: shared trust key, names exchanged, recognized request needs only approval; untrusted and wrong key ask for the code, changed certificate is reported");
                     Console.WriteLine("LOOPBACK PASS: invalid code hidden, deny recoverable, accept one-way, reconnect and <=50ms local ACK p95");
                 }
                 finally { try { Directory.Delete(root, true); } catch { } }
@@ -110,15 +115,16 @@ namespace WinputLan.Loopback
                 await controller.ConnectAsync("127.0.0.1", port, controllerCert, null, true, token).ConfigureAwait(false);
                 var controllerNonce = Enumerable.Range(0, 32).Select(i => (byte)(i + 1)).ToArray();
                 var name = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("controller"));
-                await controller.SendAsync(FrameType.PairingOffer, System.Text.Encoding.UTF8.GetBytes("offer|" + controllerConfig.DeviceId + "|" + name + "|" + Convert.ToBase64String(controllerNonce)), token).ConfigureAwait(false);
+                await controller.SendAsync(FrameType.PairingOffer, System.Text.Encoding.UTF8.GetBytes("pair3|" + controllerConfig.DeviceId + "|" + name + "|" + Convert.ToBase64String(controllerNonce)), token).ConfigureAwait(false);
                 var parts = (await WaitResultAsync(challenge.Task, token, "target challenge missing").ConfigureAwait(false)).Split('|');
-                if (parts.Length != 4 || parts[0] != "challenge") throw new InvalidOperationException("Target emitted malformed challenge.");
+                if (parts.Length != 6 || parts[0] != "srp") throw new InvalidOperationException("Target emitted malformed challenge.");
                 var targetNonce = Convert.FromBase64String(parts[2]);
-                var substitutedTranscript = AccessProof.CanonicalTranscript(controllerConfig.DeviceId, targetConfig.DeviceId, CertificateManager.Fingerprint(controllerCert), "mitm-substituted-target-fingerprint", controllerNonce, targetNonce);
-                var proof = AccessProof.Create(targetPairing.AccessCode, substitutedTranscript, "request");
+                var client = CodePairing.CreateClient(targetPairing.AccessCode); var salt = Convert.FromBase64String(parts[4]); var targetPublic = Convert.FromBase64String(parts[5]);
+                var substitutedTranscript = CodePairing.Transcript(controllerConfig.DeviceId, targetConfig.DeviceId, CertificateManager.Fingerprint(controllerCert), "mitm-substituted-target-fingerprint", controllerNonce, targetNonce, name, parts[3], salt, client.PublicValue, targetPublic);
+                var proof = CodePairingKeys.Derive(client.ComputeSecret(salt, targetPublic), substitutedTranscript).ControllerProof;
                 // The target may receive/reject the proof and close TCP before the sender's write
                 // continuation runs. Require the explicit rejection, not a successful local write.
-                try { await controller.SendAsync(FrameType.PairingOffer, System.Text.Encoding.UTF8.GetBytes("proof|" + Convert.ToBase64String(proof)), token).ConfigureAwait(false); }
+                try { await controller.SendAsync(FrameType.PairingOffer, System.Text.Encoding.UTF8.GetBytes("srp|" + Convert.ToBase64String(client.PublicValue) + "|" + Convert.ToBase64String(proof)), token).ConfigureAwait(false); }
                 catch (IOException) { }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 await WaitAsync(rejected.Task, token, "substituted certificate proof was not explicitly rejected").ConfigureAwait(false);
@@ -236,7 +242,7 @@ namespace WinputLan.Loopback
             }
         }
 
-        private sealed class SessionResult { public PinRecord Controller; public PinRecord Target; public AccessRequest Request; public bool Rejected; public bool Prompted; }
+        private sealed class SessionResult { public PinRecord Controller; public PinRecord Target; public AccessRequest Request; public bool Rejected; public bool IdentityChanged; public bool Prompted; }
 
         // Runs one request end to end. resume == null uses the target's current code; otherwise the given trust key.
         private static async Task<SessionResult> RunSessionAsync(WinputConfig targetConfig, WinputConfig controllerConfig, X509Certificate2 targetCert, X509Certificate2 controllerCert, Func<string, string, byte[]> lookup, byte[] resumeKey, string expectedTargetFingerprint, bool expectPrompt, CancellationToken token)
@@ -252,7 +258,7 @@ namespace WinputLan.Loopback
                 targetPairing.AccessRequestReceived += r => prompt.TrySetResult(r);
                 controllerPairing.PairingCompleted += r => controllerDone.TrySetResult(r);
                 targetPairing.PairingCompleted += r => targetDone.TrySetResult(r);
-                controllerPairing.TrustRejected += () => result.Rejected = true;
+                controllerPairing.TrustRejected += () => result.Rejected = true; controllerPairing.IdentityChanged += () => result.IdentityChanged = true;
                 controllerPairing.PairingFailed += _ => ended.TrySetResult(true);
                 var codeBefore = targetPairing.AccessCode;
                 var listen = target.ListenOnceAsync(port, targetCert, null, true, token); await Task.Delay(50, token).ConfigureAwait(false);
@@ -298,7 +304,7 @@ namespace WinputLan.Loopback
             if (forged.Prompted || !forged.Rejected) throw new InvalidOperationException("A wrong trust key reached the approval prompt.");
 
             var changed = await RunSessionAsync(targetConfig, controllerConfig, targetCert, controllerCert, trusted, key, "certificate-of-another-machine", false, token).ConfigureAwait(false);
-            if (changed.Prompted || !changed.Rejected) throw new InvalidOperationException("A changed target certificate did not fall back to the code.");
+            if (changed.Prompted || changed.Rejected || !changed.IdentityChanged) throw new InvalidOperationException("A changed target certificate was not reported as a changed identity.");
         }
 
         private static async Task<double[]> MeasureLegacyPollingAsync(PeerTransport controller, List<double> latencies, CancellationToken token)
@@ -364,11 +370,15 @@ namespace WinputLan.Loopback
                     var listen = target.ListenOnceAsync(port, targetCert, null, true, token); await Task.Delay(50, token).ConfigureAwait(false);
                     controllerPairing.StartRequest(targetPairing.AccessCode); await controller.ConnectAsync("127.0.0.1", port, controllerCert, null, true, token).ConfigureAwait(false);
                     await WaitAsync(prompted.Task, token, "target prompt missing").ConfigureAwait(false); targetPairing.AcceptPending(); await WaitAsync(paired.Task, token, "controller acceptance missing").ConfigureAwait(false);
+                    // A failure while handling one frame must end neither the injection thread nor the process.
+                    var failures = 1;
+                    receiver.InputAudited += (kind, status) => { if (Interlocked.Decrement(ref failures) == 0) throw new InvalidOperationException("frame failure"); };
                     Func<Task> sendRawKey = () => controller.SendAsync(FrameType.Input, FrameCodec.EncodeInput(InputEvent.Key(InputKind.KeyDown, 0x41, 0, 0, DateTime.UtcNow.Ticks)), token);
 
                     // 1. A fresh session is unfocused: raw input, even from the paired controller, is discarded.
                     await sendRawKey().ConfigureAwait(false); await sendRawKey().ConfigureAwait(false);
                     await Task.Delay(300, token).ConfigureAwait(false);
+                    if (Volatile.Read(ref failures) >= 0) throw new InvalidOperationException("The frame after a failed one was not handled.");
                     if (sink.Published != 0) throw new InvalidOperationException("Target injected input before the controller announced focus.");
 
                     // 2. The router announces focus before its first input, so nothing it sends is lost.

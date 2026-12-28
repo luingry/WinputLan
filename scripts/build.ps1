@@ -11,6 +11,7 @@ $solution = Join-Path $root 'WinputLan.sln'
 dotnet restore $solution
 dotnet build $solution -c $Configuration --no-restore
 if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+& (Join-Path $PSScriptRoot 'build-launcher.ps1') -Configuration $Configuration
 dotnet run --project (Join-Path $root 'tests/WinputLan.Tests/WinputLan.Tests.csproj') -c $Configuration --no-build
 if ($LASTEXITCODE -ne 0) { throw 'Core test suite failed.' }
 $loopback = Join-Path $root "tests/WinputLan.Loopback/bin/$Configuration/net48/WinputLan.Loopback.exe"

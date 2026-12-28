@@ -5,6 +5,28 @@ All notable changes to Winput LAN are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-28
+
+**Atualize o Winput LAN nos dois PCs.** PCs já reconhecidos continuam se conectando durante a troca, mas um vínculo novo com código só funciona quando os dois estão nesta versão.
+
+### Alterado
+
+- O vínculo por código usa uma troca de chaves mais forte. O código continua com 6 caracteres e o PC controlado continua pedindo a sua confirmação. Se o outro PC tiver uma versão anterior, o app avisa que é preciso atualizá-lo.
+- O modo administrador roda de uma pasta protegida, com configurações próprias também protegidas. Se a opção estava ligada, o Windows pede uma nova confirmação; até lá o app funciona sem ela.
+- Se a identidade de um PC reconhecido mudar, o app mantém o vínculo salvo e avisa, em vez de apagá-lo. Vincular de novo é uma escolha sua.
+- Quando chega um pedido de controle, nenhum botão fica selecionado: Enter ou Espaço não aceitam o pedido por engano.
+- O app não aceita mais conexões vindas do próprio PC.
+
+### Corrigido
+
+- PCs reconhecidos se conectam mesmo quando alguém errou o código várias vezes, e uma conexão parada não impede mais as outras.
+- Configurações, PCs reconhecidos e a identidade deste PC não se perdem mais quando o arquivo está ocupado ou foi danificado: o app espera, não substitui o que não conseguiu ler e guarda uma cópia de reserva. Com muitos PCs reconhecidos, a lista não some mais ao reabrir.
+- A janela podia travar ao cancelar uma conexão no momento em que ela terminava.
+- Um dado inválido recebido numa sessão não fecha mais o app.
+- O app não deixa mais uma cópia da chave no perfil do Windows a cada abertura.
+- No SwissTechKnife, um início demorado com permissão de administrador não faz mais o módulo abrir o app repetidamente.
+- O motivo de uma falha no vínculo não é mais trocado por uma mensagem genérica.
+
 ## [0.7.1] - 2026-12-09
 
 ### Corrigido

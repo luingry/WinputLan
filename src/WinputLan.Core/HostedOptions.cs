@@ -12,7 +12,13 @@ namespace WinputLan.Core
         public const string ParentArgument = "--parent";
         public const string ShowArgument = "--show";
         public const string HiddenArgument = "--hidden";
-        // Elevated helper: "--hosted-admin <enable|disable|network> --data <dir>". Never acquires the instance gate.
+        // In place of --data: settings live in the admin-only folder (ElevatedState). Passed by WinputLan.Launcher.exe
+        // only, in both modes.
+        public const string AdminStateArgument = "--admin-state";
+        // Standalone, with --admin-state: the user has just turned administrator mode on and confirmed it.
+        public const string SetupStateArgument = "--setup-state";
+        // Administrator setup: "--hosted-admin <enable|disable|network> --data <dir>", always the first argument.
+        // Run by WinputLan.AdminSetup.exe only. Never acquires the instance gate.
         public const string AdminArgument = "--hosted-admin";
 
         // Another Winput LAN (standalone or hosted) owns the single-instance mutex.
@@ -31,8 +37,14 @@ namespace WinputLan.Core
         public const string RuntimeFolder = "runtime";
         // Admin-only copy under Program Files run by the elevated task. It must live where a normal process cannot
         // write or rename it, or the task would be a silent elevation path for anything running as the user.
+        // Holds app\ (the verified copy) and data\<user sid>\ (the settings of the elevated app).
         public const string SecureFolderName = "Winput LAN (SwissTechKnife)";
+        public const string SecureAppFolder = "app";
+        public const string SecureDataFolder = "data";
         public const string ExecutableName = "WinputLan.Hosted.exe";
+        // Native programs of src/WinputLan.Launcher: what the task runs, and what the user confirms in the UAC prompt.
+        public const string LauncherName = "WinputLan.Launcher.exe";
+        public const string SetupName = "WinputLan.AdminSetup.exe";
         public const string PidFileName = "hosted.pid";
 
         private HostedOptions(string dataDirectory, int parentId, bool show)
@@ -42,34 +54,37 @@ namespace WinputLan.Core
             ShowOnStart = show;
         }
 
+        // Null when the settings are in the admin-only folder.
         public string DataDirectory { get; }
         public int ParentId { get; }
         public bool ShowOnStart { get; }
 
         public static string RuntimeExecutable(string dataDirectory) { return Path.Combine(dataDirectory, RuntimeFolder, ExecutableName); }
-        public static string SecureExecutable(string programFiles) { return Path.Combine(programFiles, SecureFolderName, ExecutableName); }
+        public static string SecureExecutable(string programFiles) { return Path.Combine(programFiles, SecureFolderName, SecureAppFolder, ExecutableName); }
+        public static string SecureLauncher(string programFiles) { return Path.Combine(programFiles, SecureFolderName, SecureAppFolder, LauncherName); }
 
         // Task action arguments; the module fills $(Arg0) with its process id and $(Arg1) with --show or --hidden.
-        public static string TaskArguments(string dataDirectory)
-        {
-            return HostedArgument + " " + DataArgument + " \"" + dataDirectory.TrimEnd('\\', '/') + "\" " + ParentArgument + " $(Arg0) $(Arg1)";
-        }
+        // The launcher accepts those two values and nothing else.
+        public const string TaskArguments = "--task $(Arg0) $(Arg1)";
 
-        // Null unless the command line has --hosted and a rooted --data folder. Unknown tokens are ignored
-        // (a task run without parameters leaves "$(Arg0)" literals behind).
+        // Null unless the command line has --hosted and either a rooted --data folder or --admin-state. Unknown
+        // tokens are ignored.
         public static HostedOptions Parse(string[] args)
         {
             if (args == null) return null;
-            var hosted = false; var show = false; var parent = 0; string data = null;
+            var hosted = false; var show = false; var adminState = false; var parent = 0; string data = null;
             for (var i = 0; i < args.Length; i++)
             {
                 var arg = args[i];
                 if (Is(arg, HostedArgument)) hosted = true;
                 else if (Is(arg, ShowArgument)) show = true;
+                else if (Is(arg, AdminStateArgument)) adminState = true;
                 else if (Is(arg, ParentArgument) && i + 1 < args.Length) { int value; if (int.TryParse(args[++i], out value) && value > 0) parent = value; }
                 else if (Is(arg, DataArgument) && i + 1 < args.Length) data = args[++i];
             }
-            if (!hosted || !IsRootedPath(data)) return null;
+            if (!hosted) return null;
+            if (adminState) return data == null ? new HostedOptions(null, parent, show) : null;
+            if (!IsRootedPath(data)) return null;
             return new HostedOptions(data.TrimEnd('\\', '/'), parent, show);
         }
 
@@ -78,13 +93,10 @@ namespace WinputLan.Core
         {
             dataDirectory = null;
             if (args == null) return null;
-            string action = null;
-            for (var i = 0; i < args.Length; i++)
-            {
-                if (Is(args[i], AdminArgument) && i + 1 < args.Length) action = args[++i].ToLowerInvariant();
-                else if (Is(args[i], DataArgument) && i + 1 < args.Length) dataDirectory = args[++i];
-            }
-            if (action != "enable" && action != "disable" && action != "network") return null;
+            if (args.Length != 4 || !Is(args[0], AdminArgument) || !Is(args[2], DataArgument)) return null;
+            var action = args[1].ToLowerInvariant();
+            dataDirectory = args[3];
+            if (action != "enable" && action != "disable" && action != "network") { dataDirectory = null; return null; }
             if (!IsRootedPath(dataDirectory)) { dataDirectory = null; return null; }
             dataDirectory = dataDirectory.TrimEnd('\\', '/');
             return action;

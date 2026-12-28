@@ -68,7 +68,12 @@ namespace WinputLan.Runtime
                 long? ack = null;
                 int? edgeFraction = null;
                 var layoutAsked = false;
-                lock (_inputGate) { if (!_disposed && entry.Epoch == _epoch) HandleFrame(entry, out ack, out edgeFraction, out layoutAsked); }
+                // An exception escaping this thread would end the process; drop the frame and let go of held keys.
+                lock (_inputGate)
+                {
+                    try { if (!_disposed && entry.Epoch == _epoch) HandleFrame(entry, out ack, out edgeFraction, out layoutAsked); }
+                    catch (Exception) { try { ReleaseAll(); } catch (Exception) { } }
+                }
                 // Don't acquire the transport gate while holding the injection gate: state callbacks
                 // can originate under the transport gate during connection publication.
                 if (edgeFraction.HasValue) _ = SendFrameAsync(FrameType.EdgeReached, EdgePortal.EncodeReached(edgeFraction.Value));

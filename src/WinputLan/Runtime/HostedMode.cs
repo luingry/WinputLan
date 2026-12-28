@@ -17,10 +17,14 @@ namespace WinputLan.Runtime
         private Process _parent;
         private int _exitRequested;
 
-        public HostedMode(HostedOptions options) { Options = options ?? throw new ArgumentNullException(nameof(options)); }
+        public HostedMode(HostedOptions options)
+        {
+            Options = options ?? throw new ArgumentNullException(nameof(options));
+            DataDirectory = options.DataDirectory ?? ElevatedState.DirectoryFor(true);
+        }
 
         public HostedOptions Options { get; }
-        public string DataDirectory { get { return Options.DataDirectory; } }
+        public string DataDirectory { get; }
 
         public static string StandaloneDataDirectory
         {

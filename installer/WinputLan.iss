@@ -31,6 +31,7 @@ Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortugue
 
 [Files]
 Source: "..\src\WinputLan\bin\Release\net48\WinputLan.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src\WinputLan\bin\Release\net48\WinputLan.Launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\WinputLan\bin\Release\net48\WinputLan.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\WinputLan\bin\Release\net48\WinputLan.exe.config"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\WinputLan\bin\Release\net48\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,6 +50,9 @@ Name: "{group}\Winput LAN"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (Private TCP)"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Winput LAN (LAN TCP)"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Winput LAN (LAN TCP)"" description=""Winput LAN secure peer input transport; TCP listen port, local subnet only, all profiles."" dir=in action=allow enable=yes profile=any remoteip=localsubnet protocol=TCP localport=45900 program=""{app}\WinputLan.exe"""; Flags: runhidden waituntilterminated; StatusMsg: "Creating the local-network firewall rule..."
+; A sign-in task of an earlier version started the app directly. The app registers the current kind, which goes through
+; WinputLan.Launcher.exe, the next time it runs as administrator.
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Winput LAN"" /F"; Flags: runhidden waituntilterminated; Check: OldStartupTaskExists
 ; Precompile to native code so a sign-in start does not JIT the app while every other startup program competes for the CPU.
 ; Best effort: if ngen is missing or fails, the app still runs with normal JIT. Reinstalls/updates replace the image.
 Filename: "{code:NgenPath}"; Parameters: "install ""{app}\{#AppExeName}"" /nologo /silent"; Flags: runhidden waituntilterminated; StatusMsg: "Precompiling Winput LAN for a faster startup..."; Check: NgenAvailable
@@ -64,7 +68,26 @@ Filename: "{sys}\reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\C
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Winput LAN"" /F"; Flags: runhidden; RunOnceId: "RemoveWinputLanStartupTask"
 Filename: "{code:NgenPath}"; Parameters: "uninstall ""{app}\{#AppExeName}"" /nologo /silent"; Flags: runhidden waituntilterminated; Check: NgenAvailable; RunOnceId: "RemoveWinputLanNativeImages"
 
+; Settings of administrator mode (see src/WinputLan/Runtime/ElevatedState.cs).
+[UninstallDelete]
+Type: filesandordirs; Name: "{autopf}\Winput LAN Data"
+
 [Code]
+// The Task Scheduler keeps each task as a UTF-16 XML file; without the zero bytes the text can be searched as is.
+function OldStartupTaskExists(): Boolean;
+var
+  Raw: AnsiString;
+  Text: String;
+begin
+  Result := LoadStringFromFile(ExpandConstant('{sys}\Tasks\Winput LAN'), Raw);
+  if Result then
+  begin
+    Text := String(Raw);
+    StringChangeEx(Text, #0, '', True);
+    Result := Pos('WinputLan.Launcher.exe', Text) = 0;
+  end;
+end;
+
 // The app is AnyCPU, so on a 64-bit OS it runs (and needs native images) as a 64-bit process.
 function NgenPath(Param: String): String;
 begin

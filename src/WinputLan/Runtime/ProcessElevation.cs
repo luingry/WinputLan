@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using WinputLan.Core;
@@ -14,23 +15,27 @@ namespace WinputLan.Runtime
         private const int TokenElevationClass = 20;
         private const int ErrorAccessDenied = 5;
         private const int ErrorCancelled = 1223;
+        private const int ErrorFileNotFound = 2;
 
         public static bool IsCurrentElevated()
         {
             using (var identity = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         }
 
-        // Starts an elevated copy. Returns false when the user declined the UAC prompt.
-        public static bool TryRelaunchElevated(bool startup = false)
+        public static string LauncherPath { get { return Path.Combine(Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName), HostedOptions.LauncherName); } }
+
+        // Starts an elevated copy through the native launcher, which gives it a clean environment and the admin-only
+        // settings. Returns false when the user declined the UAC prompt or the launcher is missing.
+        // setup: the user has just turned the option on (the settings of the normal app are taken over).
+        public static bool TryRelaunchElevated(bool startup = false, bool setup = false)
         {
             try
             {
-                var arguments = ElevationPolicy.RelaunchedArgument + " " + SingleInstanceGate.HandoverArgument + " " + Process.GetCurrentProcess().Id
-                    + (startup ? " " + StartupRegistration.StartupArgument : string.Empty);
-                Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, arguments) { UseShellExecute = true, Verb = "runas" });
+                var arguments = "--relaunch " + Process.GetCurrentProcess().Id + (startup ? " --startup" : string.Empty) + (setup ? " --setup" : string.Empty);
+                Process.Start(new ProcessStartInfo(LauncherPath, arguments) { UseShellExecute = true, Verb = "runas" })?.Dispose();
                 return true;
             }
-            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled) { return false; }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled || ex.NativeErrorCode == ErrorFileNotFound) { return false; }
         }
 
         // True when the foreground window belongs to an elevated process, which UIPI shields from our SendInput.

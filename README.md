@@ -106,6 +106,7 @@ Windows 10 or 11 on both PCs, on the same local network. .NET Framework 4.8 is a
 ## For developers
 
 ```powershell
+# Besides the .NET SDK, needs the C++ (x64) tools of Visual Studio Build Tools for the native launcher
 pwsh -File scripts/build.ps1 -Configuration Release   # build + tests
 powershell -File scripts/pack-module.ps1              # SwissTechKnife module package
 ```

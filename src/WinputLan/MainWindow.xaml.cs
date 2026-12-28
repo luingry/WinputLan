@@ -32,9 +32,13 @@ namespace WinputLan
         private readonly InputEventQueue _inputQueue = new InputEventQueue();
         private readonly SendInputSink _inputSink = new SendInputSink();
         private readonly PeerTransport _transport = new PeerTransport();
-        private PeerTransport _listenerTransport;
         private PairingCoordinator _pairingCoordinator;
-        private PairingCoordinator _listenerPairingCoordinator;
+        private InboundConnections _inbound;
+        // The request on screen; answering it can never answer another one.
+        private AccessRequest _shownRequest;
+        // The connection asking to control this PC or controlling it, if any.
+        private PeerTransport InboundTransport { get { return _inbound == null ? null : _inbound.Session; } }
+        private bool InboundConnected { get { var transport = InboundTransport; return transport != null && transport.State == PeerConnectionState.Connected; } }
         private CancellationTokenSource _listenerCts;
         private Task _listenerTask;
         private readonly SemaphoreSlim _listenerRestartGate = new SemaphoreSlim(1, 1);
@@ -68,6 +72,8 @@ namespace WinputLan
         private bool _edgeAnnounced;
         // Set when the switch shortcut starts a connection, so input moves to the target once it is ready.
         private bool _switchToRemoteWhenReady;
+        // Shown instead of the end of the attempt that led to pairing again.
+        private string _repairNote;
         // Set when an edge touch starts the connection: where the cursor appears on the target once it is ready.
         private int? _edgeFractionWhenReady;
         // Disconnecting by the button holds edge connecting until the next outbound connection; otherwise the next touch undoes it.
@@ -102,7 +108,7 @@ namespace WinputLan
             if (_reportWindow != null) { WindowActivation.Restore(_reportWindow); return; }
             var transform = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformToDevice ?? Matrix.Identity;
             var snapshot = BugReportDiagnostics.Capture(_config, _transactionLog.Snapshot(), _latencyWindow.Snapshot(), _isElevated, _remoteActive, _inboundFocused,
-                _transport.State.ToString(), (_listenerTransport?.State ?? PeerConnectionState.Offline).ToString(), transform.M11, transform.M22);
+                _transport.State.ToString(), (InboundTransport?.State ?? PeerConnectionState.Offline).ToString(), transform.M11, transform.M22);
             try { _reportWindow = new BugReportWindow(snapshot) { Owner = this }; }
             catch { MessageBox.Show(this, "Não foi possível preparar o rascunho. Confira a permissão de gravação deste PC.", "Reportar problema", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
             _reportWindow.Closed += (s,e) => _reportWindow = null;
@@ -181,23 +187,16 @@ namespace WinputLan
                     AddLog("local", "local", "Config", "pin-reset-safe");
                 }
                 _pairingCoordinator = CreatePairingCoordinator(_transport, PairingRole.Controller);
-                _listenerTransport = new PeerTransport();
-                _listenerPairingCoordinator = CreatePairingCoordinator(_listenerTransport, PairingRole.Target);
-                UpdateAccessCode(_listenerPairingCoordinator.AccessCode);
+                _inbound = CreateInboundConnections();
+                UpdateAccessCode(_inbound.AccessCode);
                 _listenerCts = new CancellationTokenSource();
                 _listenerTask = StartListenerAsync(_listenerCts.Token);
                 _inputRouter = new InputRouter(_inputQueue, _transport, _inputSink);
-                _listenerInputReceiver = new PairedInputReceiver(_listenerTransport, _inputSink);
                 _inputRouter.MonitorLayoutReceived += monitors => Dispatcher.BeginInvoke(new Action(() => ApplyRemoteMonitors(monitors)));
                 _inputRouter.InputAudited += AuditInput;
                 _inputRouter.EdgeReached += fraction => Dispatcher.BeginInvoke(new Action(() => { if (_remoteActive && EdgeSwitchActive) SetInputTarget(false, fraction); }));
-                _listenerInputReceiver.InputAudited += AuditInput;
-                _listenerInputReceiver.FocusChanged += focused => { AddLog("remote", "local", "Focus", focused ? "on" : "off"); Dispatcher.BeginInvoke(new Action(() => { _inboundFocused = focused; RenderMachines(); })); };
-                _listenerInputReceiver.ControllerEdgeSwitchingChanged += on => Dispatcher.BeginInvoke(new Action(() => { _edgeLockedByController = on; RenderEdgeSettings(); AddLog("remote", "local", "Edge", on ? "locked-by-controller" : "unlocked"); }));
-                _listenerInputReceiver.EdgeActivity += (kind, fraction) => AddLog("remote", "local", "Edge", kind + " " + EdgePercent(fraction));
-                _listenerTransport.StateChanged += ListenerTransport_StateChanged;
-                _listenerPairingCoordinator.TrustLookup = LookupTrustedController;
                 _pairingCoordinator.TrustRejected += () => Dispatcher.BeginInvoke(new Action(OnTrustRejected));
+                _pairingCoordinator.IdentityChanged += () => Dispatcher.BeginInvoke(new Action(OnIdentityChanged));
                 _inputRouter.InputLatencyMeasured += latency =>
                 {
                     _latencyWindow.Record(latency);
@@ -205,7 +204,7 @@ namespace WinputLan
                     if (_latencyWindow.TryGetP50(DateTime.UtcNow, TimeSpan.FromMilliseconds(250), out p50)) Dispatcher.BeginInvoke(new Action(() => { if (_remoteActive) LatencyText.Text = "Latência p50: " + Math.Round(p50) + " ms"; }));
                 };
                 _accessCodeTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-                _accessCodeTimer.Tick += (s, e) => _listenerPairingCoordinator?.RefreshExpiredAccessCode();
+                _accessCodeTimer.Tick += (s, e) => _inbound?.RefreshExpiredAccessCode();
                 _accessCodeTimer.Start();
                 // Hosted: no tray icon, update checks or Run-key/logon-task registration (the host owns them).
                 if (!IsHosted) { CreateTrayIcon(); _trayIcon.Visible = true; StartAutomaticUpdateChecks(); }
@@ -238,15 +237,15 @@ namespace WinputLan
             _listenerInputReceiver?.Dispose();
             _inputSink.ReleaseAll();
             _pairingCoordinator?.Dispose();
-            _listenerPairingCoordinator?.Dispose();
             _listenerCts?.Cancel();
             _outboundRequestCts?.Cancel();
             _accessCodeTimer?.Stop();
             _updateTimer?.Stop();
             _logTimer?.Stop();
             _uipiTimer?.Stop();
-            _listenerTransport?.Dispose();
+            _inbound?.Dispose();
             _transport.Dispose();
+            _certificate?.Dispose();
             _hotkeys?.Dispose();
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); _trayIcon = null; }
             try { _configStore?.Save(_config); } catch { }
@@ -255,7 +254,7 @@ namespace WinputLan
         private void PairNowButton_Click(object sender, RoutedEventArgs e) { BeginPairing(); }
         private void ClosePairingButton_Click(object sender, RoutedEventArgs e)
         {
-            if (TargetApprovalPanel.Visibility == Visibility.Visible) _listenerPairingCoordinator?.DenyPending();
+            if (TargetApprovalPanel.Visibility == Visibility.Visible) _inbound?.DenyPending();
             else CancelOutboundRequest();
             PairingOverlay.Visibility = Visibility.Collapsed; PairNowButton.Focus();
         }
@@ -270,7 +269,7 @@ namespace WinputLan
         private void RemoteMachineRow_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
             // While another PC controls this one, the second row shows that controller and is informational.
-            if (_listenerTransport != null && _listenerTransport.State == PeerConnectionState.Connected && _transport.State != PeerConnectionState.Connected) return;
+            if (InboundConnected && _transport.State != PeerConnectionState.Connected) return;
             if (_transport.State == PeerConnectionState.Connected) { SetInputTarget(true); return; }
             // Idle row for a known controller: it connects to this PC, so the row only informs.
             if (_transport.State == PeerConnectionState.Offline && !HasRecognizedTarget && KnownController != null) return;
@@ -356,7 +355,7 @@ namespace WinputLan
                 return;
             }
             if (_isElevated) return;
-            if (ProcessElevation.TryRelaunchElevated()) { ExitFromTray(); return; }
+            if (ProcessElevation.TryRelaunchElevated(setup: true)) { ExitFromTray(); return; }
             // UAC declined: keep the setting off so the next start does not prompt unexpectedly.
             _config.RunElevated = false; try { _configStore.Save(_config); } catch { }
             _suppressElevationToggle = true; RunElevatedCheckBox.IsChecked = false; _suppressElevationToggle = false;
@@ -402,7 +401,7 @@ namespace WinputLan
             _uipiTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             _uipiTimer.Tick += (s, e) =>
             {
-                if (_listenerTransport == null || _listenerTransport.State != PeerConnectionState.Connected) return;
+                if (!InboundConnected) return;
                 if (ProcessElevation.IsForegroundElevated()) ShowBlockedInputHint("Uma janela de administrador (ex.: Gerenciador de Tarefas) está em foco e o Windows bloqueia o controle remoto nela. Clique fora dela ou ative “Permitir controlar apps de administrador” no Winput LAN deste PC.");
             };
             _uipiTimer.Start();
@@ -444,13 +443,13 @@ namespace WinputLan
             _updateTimer.Start();
         }
         private void ClearLogButton_Click(object sender, RoutedEventArgs e) { _transactionLog.Clear(); _logDirty = true; RefreshLog(); }
-        private void AcceptPairButton_Click(object sender, RoutedEventArgs e) { try { _listenerPairingCoordinator.AcceptPending(); PairingOverlay.Visibility = Visibility.Collapsed; } catch (Exception ex) { MessageBox.Show(ex.Message, "Acesso", MessageBoxButton.OK, MessageBoxImage.Warning); } }
-        private void DenyPairButton_Click(object sender, RoutedEventArgs e) { _listenerPairingCoordinator?.DenyPending(); PairingOverlay.Visibility = Visibility.Collapsed; }
+        private void AcceptPairButton_Click(object sender, RoutedEventArgs e) { try { _inbound.AcceptPending(_shownRequest); PairingOverlay.Visibility = Visibility.Collapsed; } catch (Exception ex) { MessageBox.Show(ex.Message, "Acesso", MessageBoxButton.OK, MessageBoxImage.Warning); } }
+        private void DenyPairButton_Click(object sender, RoutedEventArgs e) { _inbound?.DenyPending(); PairingOverlay.Visibility = Visibility.Collapsed; }
         private void RenewAccessCodeButton_Click(object sender, RoutedEventArgs e)
         {
             var count = _config.TrustedControllers == null ? 0 : _config.TrustedControllers.Count;
             if (count > 0 && MessageBox.Show("Renovar o código também faz este PC esquecer " + (count == 1 ? "a máquina reconhecida" : "as " + count + " máquinas reconhecidas") + ". Elas vão precisar do novo código para controlar este PC.\n\nContinuar?", "Renovar código", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            try { _listenerPairingCoordinator?.RenewAccessCode(); }
+            try { _inbound?.RenewAccessCode(); }
             catch (InvalidOperationException ex) { MessageBox.Show(ex.Message, "Renovar código", MessageBoxButton.OK, MessageBoxImage.Information); return; }
             _config.TrustedControllers = null;
             try { _configStore.Save(_config); } catch { }
@@ -480,7 +479,7 @@ namespace WinputLan
             var legacyPeer = target == null && !string.IsNullOrWhiteSpace(_config.PinnedDeviceId);
             var state = _transport.State;
             var outbound = state == PeerConnectionState.Connected ? OutboundSession.Connected : state == PeerConnectionState.Pairing ? OutboundSession.AwaitingApproval : state == PeerConnectionState.Connecting ? OutboundSession.Connecting : OutboundSession.None;
-            var inbound = _listenerTransport != null && _listenerTransport.State == PeerConnectionState.Connected;
+            var inbound = InboundConnected;
             var model = MachineListState.Build(new MachineListInput
             {
                 LocalName = _config.DisplayName, LocalHotkey = _config.LocalHotkey, RemoteHotkey = _config.RemoteHotkey,
@@ -489,7 +488,7 @@ namespace WinputLan
                 TargetAddress = target != null ? target.Address : _config.RemoteAddress,
                 TargetRecognized = HasRecognizedTarget,
                 InboundConnected = inbound, InboundFocused = _inboundFocused,
-                ControllerName = _inboundControllerName, ControllerAddress = HostOnly(_listenerTransport == null ? null : _listenerTransport.RemoteEndpoint),
+                ControllerName = _inboundControllerName, ControllerAddress = HostOnly(InboundTransport?.RemoteEndpoint),
                 KnownControllerName = KnownController == null ? null : string.IsNullOrWhiteSpace(KnownController.DisplayName) ? "PC controlador" : KnownController.DisplayName,
                 KnownControllerAddress = KnownController == null ? null : KnownController.Address
             });
@@ -567,7 +566,7 @@ namespace WinputLan
             StopControllerCapture();
             var outbound = _transport.State != PeerConnectionState.Offline;
             if (outbound) { _edgeConnectPaused = true; _outboundRequestCts?.Cancel(); _pairingCoordinator?.CancelRequest(); _transport.Disconnect("desconectado pelo usuário"); _outboundNote = "Desconectado. Clique para conectar novamente."; }
-            if (_listenerTransport != null && _listenerTransport.State == PeerConnectionState.Connected) _listenerTransport.Disconnect("desconectado pelo usuário");
+            if (InboundConnected) InboundTransport?.Disconnect("desconectado pelo usuário");
             AddLog("local", "remote", "Transport", "user-disconnected");
             RenderMachines();
         }
@@ -578,26 +577,73 @@ namespace WinputLan
             _outboundNote = note; RenderMachines();
         }
 
-        // The target renewed its code or one side's identity changed: forget the key and fall back to the code.
+        // The target renewed its code: a new one is needed. The stored key stays until a new pairing replaces it.
         private void OnTrustRejected()
         {
-            if (_config.TrustedTarget != null) { _config.TrustedTarget.ProtectedKey = null; try { _configStore.Save(_config); } catch { } }
             AddLog("remote", "local", "Access", "trust-rejected");
+            BeginRepairing(TargetDisplayName + " não reconhece mais este PC. Informe o código atual dela.");
+        }
+
+        // Something else answers at the address of the stored machine. Nothing is forgotten; pairing again is up to the user.
+        private void OnIdentityChanged()
+        {
+            AddLog("remote", "local", "Access", "identity-changed");
+            BeginRepairing("Só informe um código se você sabe por que isso aconteceu, por exemplo porque o Winput LAN foi reinstalado nela.");
+            PairingTitleText.Text = "A identidade de " + TargetDisplayName + " mudou";
+            PairingDescriptionText.Text = "O PC que respondeu neste endereço não é o mesmo que você pareou antes. A conexão foi recusada e o vínculo salvo foi mantido.";
+        }
+
+        private void BeginRepairing(string note)
+        {
+            // Otherwise every touch of the edge would try again and bring this panel back.
+            _edgeConnectPaused = true;
             BeginPairing();
             var address = _config.TrustedTarget != null ? _config.TrustedTarget.Address : _config.RemoteAddress;
             if (!string.IsNullOrWhiteSpace(address)) RemoteAddressBox.Text = address;
-            PairCodeStateText.Text = TargetDisplayName + " não reconhece mais este PC. Informe o código atual dela.";
+            _repairNote = PairCodeStateText.Text = note;
             ConnectPairButton.IsEnabled = true; RemoteCodeBox.FocusFirstEmpty();
             RenderMachines();
         }
 
-        private void ListenerTransport_StateChanged(PeerConnectionState state, string detail)
+        private InboundConnections CreateInboundConnections()
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            var inbound = new InboundConnections(_config, _certificate) { TrustLookup = LookupTrustedController };
+            inbound.AccessCodeChanged += code => Dispatcher.BeginInvoke(new Action(() => UpdateAccessCode(code)));
+            inbound.AccessRequestReceived += request => Dispatcher.BeginInvoke(new Action(() => ShowAccessRequest(request)));
+            inbound.PendingRequestCancelled += () => Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _shownRequest = null;
+                if (TargetApprovalPanel.Visibility != Visibility.Visible || PairingOverlay.Visibility != Visibility.Visible) return;
+                PairingOverlay.Visibility = Visibility.Collapsed;
+                PairNowButton.Focus();
+                AddLog("remote", "local", "Access", "request-cancelled");
+            }));
+            inbound.SessionStarting += AttachInputReceiver;
+            inbound.PairingCompleted += (record, address) => Dispatcher.BeginInvoke(new Action(() => CompletePairing(record, false, address)));
+            inbound.PairingFailed += reason => AddLog("remote", "local", "Access", "failed");
+            inbound.OutdatedPeerRejected += () =>
+            {
+                AddLog("remote", "local", "Access", "outdated-peer");
+                Dispatcher.BeginInvoke(new Action(() => AccessHintText.Text = "Um PC com outra versão do Winput LAN tentou se conectar. Atualize o Winput LAN nos dois PCs para parear."));
+            };
+            inbound.SessionStateChanged += (transport, state) => Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (state != PeerConnectionState.Connected) _inboundFocused = false;
                 RenderMachines();
             }));
+            return inbound;
+        }
+
+        // One receiver per session, on the UI thread that accepts it. The previous one is disposed first: both release
+        // held keys and the edge through the same sink.
+        private void AttachInputReceiver(PeerTransport transport)
+        {
+            _listenerInputReceiver?.Dispose();
+            var receiver = _listenerInputReceiver = new PairedInputReceiver(transport, _inputSink);
+            receiver.InputAudited += AuditInput;
+            receiver.FocusChanged += focused => { AddLog("remote", "local", "Focus", focused ? "on" : "off"); Dispatcher.BeginInvoke(new Action(() => { _inboundFocused = focused; RenderMachines(); })); };
+            receiver.ControllerEdgeSwitchingChanged += on => Dispatcher.BeginInvoke(new Action(() => { _edgeLockedByController = on; RenderEdgeSettings(); AddLog("remote", "local", "Edge", on ? "locked-by-controller" : "unlocked"); }));
+            receiver.EdgeActivity += (kind, fraction) => AddLog("remote", "local", "Edge", kind + " " + EdgePercent(fraction));
         }
 
         // Called instead of Show() when started with Windows: builds the window handle (hooks, listener, tray) hidden.
@@ -669,29 +715,19 @@ namespace WinputLan
         private PairingCoordinator CreatePairingCoordinator(PeerTransport transport, PairingRole role)
         {
             var coordinator = new PairingCoordinator(transport, _config, _certificate, role);
-            coordinator.AccessCodeChanged += code => Dispatcher.BeginInvoke(new Action(() => UpdateAccessCode(code)));
-            coordinator.AccessRequestReceived += request => Dispatcher.BeginInvoke(new Action(() => ShowAccessRequest(request)));
-            coordinator.PendingRequestCancelled += () => Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (ReferenceEquals(coordinator, _listenerPairingCoordinator) && TargetApprovalPanel.Visibility == Visibility.Visible)
-                {
-                    PairingOverlay.Visibility = Visibility.Collapsed;
-                    PairNowButton.Focus();
-                    AddLog("remote", "local", "Access", "request-cancelled");
-                }
-            }));
-            coordinator.PairingCompleted += record => Dispatcher.BeginInvoke(new Action(() => CompletePairing(record, ReferenceEquals(coordinator, _pairingCoordinator))));
+            coordinator.PairingCompleted += record => Dispatcher.BeginInvoke(new Action(() => CompletePairing(record, true, null)));
             coordinator.PairingFailed += reason => Dispatcher.BeginInvoke(new Action(() =>
             {
-                PairCodeStateText.Text = "Pedido encerrado: " + reason;
-                if (ReferenceEquals(coordinator, _pairingCoordinator) && PairingOverlay.Visibility != Visibility.Visible) { _outboundNote = reason; RenderMachines(); }
+                // Why the code is asked for again says more than the end of the attempt that found it out.
+                PairCodeStateText.Text = _repairNote ?? "Pedido encerrado: " + reason; _repairNote = null;
+                if (PairingOverlay.Visibility != Visibility.Visible) { _outboundNote = reason; RenderMachines(); }
                 ConnectPairButton.IsEnabled = true;
                 AddLog("remote", "local", "Access", "failed");
             }));
             return coordinator;
         }
 
-        private void CompletePairing(PinRecord record, bool outbound)
+        private void CompletePairing(PinRecord record, bool outbound, string address)
         {
             try
             {
@@ -708,7 +744,7 @@ namespace WinputLan
                 else
                 {
                     _inboundControllerName = record.DisplayName; _inboundFocused = false;
-                    if (record.TrustKey != null) _config.TrustedControllers = TrustedPeerList.Upsert(_config.TrustedControllers, new TrustedPeer { DeviceId = record.DeviceId, Fingerprint = record.CertificateFingerprint, DisplayName = record.DisplayName, Address = HostOnly(_listenerTransport.RemoteEndpoint), ProtectedKey = _secretProtector.Protect(record.TrustKey), CreatedUtcTicks = DateTime.UtcNow.Ticks });
+                    if (record.TrustKey != null) _config.TrustedControllers = TrustedPeerList.Upsert(_config.TrustedControllers, new TrustedPeer { DeviceId = record.DeviceId, Fingerprint = record.CertificateFingerprint, DisplayName = record.DisplayName, Address = address, ProtectedKey = _secretProtector.Protect(record.TrustKey), CreatedUtcTicks = DateTime.UtcNow.Ticks });
                 }
                 _configStore.Save(_config);
                 PairCodeStateText.Text = outbound ? "Acesso aceito. Controle pronto." : "Acesso autorizado.";
@@ -741,7 +777,7 @@ namespace WinputLan
             {
                 try
                 {
-                    await _listenerTransport.ListenOnceAsync(_config.ListenPort, _certificate, null, true, listenerToken);
+                    await _inbound.RunAsync(_config.ListenPort, listenerToken);
                 }
                 catch (OperationCanceledException) { return; }
                 catch (Exception) { AddLog("remote", "local", "Listener", "failed"); try { await Task.Delay(500, listenerToken).ConfigureAwait(false); } catch (OperationCanceledException) { return; } }
@@ -812,7 +848,8 @@ namespace WinputLan
         {
             get
             {
-                var inbound = _listenerTransport != null && (_listenerTransport.State == PeerConnectionState.Pairing || _listenerTransport.State == PeerConnectionState.Connected);
+                var transport = InboundTransport;
+                var inbound = transport != null && (transport.State == PeerConnectionState.Pairing || transport.State == PeerConnectionState.Connected);
                 return _config.EdgeConnectEnabled && EdgeSwitchActive && HasRecognizedTarget && !_edgeConnectPaused && !inbound && !_cleanedUp;
             }
         }
@@ -924,8 +961,11 @@ namespace WinputLan
 
         private void Transport_StateChanged(PeerConnectionState state, string detail)
         {
-            Dispatcher.Invoke(() =>
+            // Raised while the transport holds its lock, which the UI thread may be waiting for: never wait for the UI here.
+            Action update = () =>
             {
+                // By the time a queued notice runs, the session it announced may be gone.
+                if (state == PeerConnectionState.Connected && _transport.State != PeerConnectionState.Connected) return;
                 // A lost session must hand the pinned cursor and keyboard back to this machine immediately.
                 if (state != PeerConnectionState.Connected && _remoteActive) SetInputTarget(false);
                 // RenderMachines below removes the hooks, unless they stay armed for the next edge touch.
@@ -934,7 +974,8 @@ namespace WinputLan
                 if (state != PeerConnectionState.Connected) _edgeAnnounced = false; else AnnounceEdgeSetting();
                 RenderMachines();
                 AddLog("remote", "local", "Transport", state.ToString());
-            });
+            };
+            if (Dispatcher.CheckAccess()) update(); else Dispatcher.BeginInvoke(DispatcherPriority.Send, update);
         }
 
         private void UpdateAccessCode(string code)
@@ -962,9 +1003,10 @@ namespace WinputLan
         {
             // A machine accepting control must never retain an outbound capture from an older session.
             StopControllerCapture();
+            _shownRequest = request;
             if (request.Recognized && _config.AutoAcceptKnownConnections)
             {
-                try { _listenerPairingCoordinator.AcceptPending(); AddLog("remote", "local", "Access", "auto-accepted"); return; }
+                try { _inbound.AcceptPending(request); AddLog("remote", "local", "Access", "auto-accepted"); return; }
                 catch (Exception) { AddLog("remote", "local", "Access", "auto-accept-failed"); }
             }
             PairingOverlay.Visibility = Visibility.Visible;
@@ -975,8 +1017,9 @@ namespace WinputLan
             if (!IsVisible || WindowState == WindowState.Minimized) RestoreFromTray();
             Activate(); Topmost = true; Topmost = false;
             RequestingMachineText.Text = string.IsNullOrWhiteSpace(request.DisplayName) ? "Máquina solicitante" : request.DisplayName;
-            RequestingAddressText.Text = "IP solicitante: " + (_listenerTransport.RemoteEndpoint ?? "rede local");
-            AcceptPairButton.Focus(); AddLog("remote", "local", "Access", "approval-requested");
+            RequestingAddressText.Text = "IP solicitante: " + (request.RemoteEndpoint ?? "rede local");
+            // Not the accept button: Enter or Space typed as the window comes up must not answer the request.
+            TargetApprovalPanel.Focus(); AddLog("remote", "local", "Access", "approval-requested");
         }
 
         private void StopControllerCapture()
@@ -1124,10 +1167,13 @@ namespace WinputLan
                     }
                     if (!AskToInstallUpdate(manifest.Version)) { AddLog("github", "local", "Update", "postponed"); return; }
                     var progress = new Progress<int>(p => UpdatesButton.ToolTip = "Baixando " + p + "%");
-                    var installer = await updater.DownloadAndValidateAsync(manifest, InstalledVersion, Path.Combine(Path.GetTempPath(), "WinputLan", "updates"), progress, CancellationToken.None);
-                    UpdatesButton.ToolTip = "Instalando…"; AddLog("github", "local", "Update", "validated");
-                    // Silent Inno setup; its [Run] section relaunches the app for the signed-in user when it finishes.
-                    Process.Start(new ProcessStartInfo(installer, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                    using (var installer = await updater.DownloadAndValidateAsync(manifest, InstalledVersion, Path.Combine(Path.GetTempPath(), "WinputLan", "updates"), progress, CancellationToken.None))
+                    {
+                        UpdatesButton.ToolTip = "Instalando…"; AddLog("github", "local", "Update", "validated");
+                        // Silent Inno setup; its [Run] section relaunches the app for the signed-in user when it finishes.
+                        // The verified file stays locked until the setup has started (after the UAC prompt).
+                        Process.Start(new ProcessStartInfo(installer.Path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                    }
                     // Exit for real (not to tray) so the setup can replace the locked executable.
                     ExitFromTray();
                 }

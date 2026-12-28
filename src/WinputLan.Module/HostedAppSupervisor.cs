@@ -284,9 +284,12 @@ internal sealed class HostedAppSupervisor : IDisposable
 
     private void LaunchCore(bool show)
     {
-        // A standalone Winput LAN already controls input and owns the port; never start a second one.
-        if (IsStandaloneRunning())
+        // A Winput LAN already controls input and owns the port; never start a second one. It may be our own app that
+        // took too long to report (a slow elevated start): then watch it instead of starting others that only exit.
+        if (AnotherInstanceRuns())
         {
+            if (!IsStandaloneRunning() && WatchRunningApp(show))
+                return;
             if (show)
             {
                 AllowSetForegroundWindow(AsfwAny);
@@ -311,6 +314,12 @@ internal sealed class HostedAppSupervisor : IDisposable
             if (elevated)
             {
                 watch = LaunchElevated(show);
+                if (watch is null && AnotherInstanceRuns())
+                {
+                    _log.Warn("The elevated Winput LAN did not report in time; waiting for it.");
+                    EnterRunningOutside();
+                    return;
+                }
                 if (watch is null)
                 {
                     _log.Warn("The elevated Winput LAN task did not start the app; starting it without administrator rights.");
@@ -388,6 +397,42 @@ internal sealed class HostedAppSupervisor : IDisposable
         }
     }
 
+    /// <summary>Takes over a hosted app that runs already, elevated or not. False when there is none to be found.</summary>
+    private bool WatchRunningApp(bool show)
+    {
+        var elevated = true;
+        var watch = ProcessWatch.TryOpenPublished(HostedContract.ElevatedPidFile, new[] { HostedContract.SecureExecutable });
+        if (watch is null)
+        {
+            elevated = false;
+            watch = ProcessWatch.TryOpenPublished(Path.Combine(_dataDirectory, HostedContract.PidFileName),
+                new[] { _deployment.RuntimeExecutable, _deployment.PackageExecutable });
+        }
+        if (watch is null)
+            return false;
+
+        lock (_gate)
+        {
+            if (_stopping || _disposed)
+            {
+                watch.Dispose();
+                return true;
+            }
+            _exitEvent ??= new EventWaitHandle(false, EventResetMode.ManualReset, HostedContract.ExitEventName);
+            _watch = watch;
+            _elevated = elevated;
+        }
+        watch.OnExit(OnExited);
+        _log.Info($"Winput LAN was already running (pid {watch.ProcessId}{(elevated ? ", elevated" : "")}).");
+        SetState(HostedAppState.Running);
+        if (show)
+        {
+            AllowSetForegroundWindow(AsfwAny);
+            SignalNamedEvent(HostedContract.ActivateEventName);
+        }
+        return true;
+    }
+
     private ProcessWatch? LaunchNormal(string executable, bool show)
     {
         var args = $"--hosted --data \"{_dataDirectory.TrimEnd('\\')}\" --parent {Process.GetCurrentProcess().Id}";
@@ -408,9 +453,9 @@ internal sealed class HostedAppSupervisor : IDisposable
     /// <summary>Runs the task and waits for the app to publish its pid (the task scheduler, not us, is its parent).</summary>
     private ProcessWatch? LaunchElevated(bool show)
     {
-        var pidFile = Path.Combine(_dataDirectory, HostedContract.PidFileName);
-        try { File.Delete(pidFile); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        // Only the elevated app can write or delete this file, so an id left by an earlier run is told by its date.
+        var pidFile = HostedContract.ElevatedPidFile;
+        var before = File.GetLastWriteTimeUtc(pidFile);
 
         try
         {
@@ -431,7 +476,7 @@ internal sealed class HostedAppSupervisor : IDisposable
             }
             try
             {
-                if (File.Exists(pidFile) && int.TryParse(File.ReadAllText(pidFile).Trim(), out var pid) && pid > 0)
+                if (File.Exists(pidFile) && File.GetLastWriteTimeUtc(pidFile) != before && int.TryParse(File.ReadAllText(pidFile).Trim(), out var pid) && pid > 0)
                     return ProcessWatch.TryOpen(pid);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -492,7 +537,10 @@ internal sealed class HostedAppSupervisor : IDisposable
         ScheduleLaunch(TimeSpan.FromSeconds(recent));
     }
 
-    /// <summary>Polls cheaply (process list, never the mutex) until the standalone app exits, then takes over.</summary>
+    /// <summary>
+    /// Polls cheaply (process list, never the mutex) until the standalone app exits, then takes over. When it is not
+    /// the standalone app that runs, each poll looks for our own app again.
+    /// </summary>
     private void EnterRunningOutside()
     {
         SetState(HostedAppState.RunningOutside);
@@ -603,6 +651,29 @@ internal sealed class HostedAppSupervisor : IDisposable
         foreach (var process in processes)
             process.Dispose();
         return processes.Length > 0;
+    }
+
+    /// <summary>
+    /// The activation event exists only while an app of this user and session runs, hosted or standalone, whatever
+    /// its file name and rights.
+    /// </summary>
+    private static bool AnotherInstanceRuns()
+    {
+        if (IsStandaloneRunning())
+            return true;
+        try
+        {
+            EventWaitHandle.OpenExisting(HostedContract.ActivateEventName).Dispose();
+            return true;
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException)
+        {
+            return true;
+        }
     }
 
     private static bool SignalNamedEvent(string name)
