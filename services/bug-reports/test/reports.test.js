@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {Miniflare} from 'miniflare';
+import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {runInNewContext} from 'node:vm';
 import worker,{acceptReport,deliver,readBody,validateReport} from '../worker.js';
 
@@ -35,7 +35,7 @@ test('challenge only appears during manual interaction and refreshes automatical
  assert.equal(messages[2].token,'test-token');
 });
 async function setup(){
- const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response("ok")}}',compatibilityDate:'2026-07-01',d1Databases:{DB:'report-test'}});
+ const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:'export default {fetch(){return new Response("ok")}}',compatibilityDate:'2026-07-01',d1Databases:{DB:'report-test'}}));
  const db=await mf.getD1Database('DB');const sql=await readFile(new URL('../migrations/0001.sql',import.meta.url),'utf8');
  // exec() splits on line boundaries. Prepare complete trigger statements individually.
  const stmts=sql.replace(/--[^\n]*/g,'').split(/(?=CREATE (?:TABLE|INDEX|TRIGGER))/).map(s=>s.trim()).filter(Boolean);
