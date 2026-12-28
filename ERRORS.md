@@ -14,7 +14,7 @@
 - Causa raiz: o catálogo ainda apontava para `v0.6.0/winput-lan-0.6.0.zip` (HTTP 404), porque `release.yml` apaga as releases antigas logo ao publicar e o catálogo só muda no sync seguinte. O cron `*/15` do `Sync catalog` na prática roda a cada ~5-8 h, então o módulo pode ficar impossível de instalar ou atualizar por horas a cada versão.
 - Solução: disparar o sync na hora: `gh workflow run "Sync catalog" -R luingry/SwissTechKnife`. O catálogo passou para 0.7.0.
 - Diagnóstico: comparar o `package` do `winput-lan` em `catalog/catalog.json` do STK com a release atual e testar a URL. O `host.log` visto de dentro do Claude desktop pode estar defasado, pois o `%LOCALAPPDATA%` é virtualizado nesse contêiner.
-- Prevenção: `prune-releases.yml` substituiu a exclusão do `release.yml` e só apaga as releases antigas quando o catálogo aponta para a mais nova. Um STK aberto com o catálogo antigo em memória ainda pode falhar até recarregá-lo.
+- Prevenção: a limpeza (`prune` em `release.yml`, com o script do SwissTechKnife) mantém as 3 releases mais recentes e nunca apaga a que o catálogo publicado usa. Um STK aberto com o catálogo antigo em memória ainda pode falhar até recarregá-lo.
 
 ## 2026-10-30 - Módulo winput-lan não abria: Windows Defender pôs o app em quarentena
 
