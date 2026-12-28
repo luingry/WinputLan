@@ -1,4 +1,4 @@
-# Winput LAN protocol v2
+# Winput LAN protocol
 
 The transport is a persistent TLS 1.2 stream. Every frame is little-endian:
 
@@ -26,29 +26,56 @@ pixels. Legacy absolute `MouseMove` (kind 1) is still accepted.
 The controlled machine generates and displays a 6-character, unambiguous
 Base32 CSPRNG access code (30 bits), formatted `XXX XXX`, below its
 LAN IPv4 address. The code is never sent on the wire or written to logs/pins.
-This is certificate/nonce-bound challenge-response, not PAKE. The short code is
-acceptable because the controller must prove knowledge first (the target never
-reveals a code-derived value before a person accepts), each guess costs a new
-TLS session, three failures block attempts for 30 s, the code rotates every
-10 minutes, and a valid code still requires explicit approval on the target.
 
-The controller sends `PairingOffer` `offer|controllerDeviceId|base64(displayName)|controllerNonce`.
-The target returns `PairingConfirm` `challenge|targetDeviceId|targetNonce`.
-Both sides canonically construct the v2 transcript from the version, controller
-and target IDs, the observed controller and target TLS certificate fingerprints,
-and both 32-byte CSPRNG nonces. The controller sends `PairingOffer`
-`proof|HMAC` where HMAC-SHA256 is made with an HKDF-SHA256 key derived from the
-human code and transcript. The target uses a fixed-time comparison; only a
-valid proof creates the passive approval prompt. Different certificates under a
-TLS first-session MITM produce different transcripts, so the proof is rejected.
+### Pairing by code (version 3, since 0.8.0)
 
-The target approval returns a separate `PairingConfirm`
-`accept|targetDeviceId|HMAC` proof bound to the `accept` purpose and same
-transcript; the controller verifies it before enabling input. `Error` is a
-generic denial and closes the request. Codes expire after ten minutes, renew
-after accept or denial (preventing proof replay), and can be renewed by the
-target. Three bad attempts impose a 30-second target cooldown. Disconnecting a
-pending request cancels the target prompt without permitting a late acceptance.
+A password-authenticated key exchange: SRP-6a exactly as in RFC 5054, with the
+3072-bit group (generator 5), SHA-256, padded values and the `A % N`, `B % N` and
+`u == 0` checks (`Srp6a.cs`; the unit tests check it against the appendix B vectors,
+which use the 1024-bit group and SHA-1). The target makes a fresh salt, verifier and
+key pair from its current code for every attempt. Fields are separated by `|`,
+binary fields are base64:
+
+1. Controller, `PairingOffer`: `pair3|controllerDeviceId|name|controllerNonce`
+2. Target, `PairingConfirm`: `srp|targetDeviceId|targetNonce|name|salt|B`
+3. Controller, `PairingOffer`: `srp|A|controllerProof`
+4. Target, only after its user accepts, `PairingConfirm`: `accept|targetDeviceId|targetProof`
+
+The transcript is `winput-lan/pairing/v3` followed by both device ids, both TLS
+certificate fingerprints as each side observed them, both 32-byte nonces, both
+names, the salt, A and B. Both proofs and the trust key are derived from the SRP
+secret with HKDF-SHA256 salted by the transcript hash, each with its own context
+(`CodePairingKeys`). So nothing on the wire can be used to check a code later, one
+connection tests one code, and a peer presenting another certificate never gets a
+valid proof. The controller proves first; the target shows its approval prompt only
+after that proof, and the controller connects only after the target's.
+
+Limits: three wrong codes from one address make that address wait 30 seconds
+(`AttemptLimiter`, a bounded table; when it is full, unknown addresses wait too).
+Codes expire after ten minutes, are replaced after an accepted or denied request, and
+can be renewed by the target. The key exchange runs on the connection's own thread,
+one at a time on the target, and takes well under a second.
+
+There is no fallback to the exchange of versions before 0.8.0: an older controller
+gets `Error` `outdated`, and a controller that reaches an older target tells its user to
+update the other PC.
+
+### Refusals
+
+The `Error` payload is a reason: `access denied`, `untrusted` (the stored key is not
+recognized), `later` (too many wrong codes), `busy` (another request is on screen)
+or `outdated`. Older versions know only `untrusted` and read the others as a denied
+request.
+
+### Inbound connections
+
+`InboundConnections` accepts up to 12 connections at once, 3 per address. Each has
+15 seconds to deliver a valid proof; a proven request waits for the user for up to 10
+minutes. Only one request is on screen at a time; the same machine asking again
+replaces its own. When one is accepted, the others are closed and new peers wait until
+that session ends. Connections from this PC's own addresses are refused.
+
+### Session
 
 After approval the controller transport is send-only for `Input` and the target
 is receive-only. Forbidden input frames are rejected before injection. Every
@@ -63,17 +90,20 @@ direction checks close the transport and release remote input state.
 
 ## Recognized machines (resume)
 
-A completed code pairing also derives a 32-byte trust key on both sides:
-`HKDF-SHA256(code, SHA-256(transcript), "winput-lan/trust/v1")`. The controller stores it
+A completed code pairing also derives a 32-byte trust key on both sides (context
+`winput-lan/trust/v2`; keys made by earlier versions stay valid, and this exchange is the
+same in all versions, so an updated PC reconnects to one that is not). The controller stores it
 with the target's device id, certificate fingerprint and name; the target stores it per
-controller. Both are DPAPI-protected. The `challenge` frame now carries the target's
-base64 display name as a fourth field.
+controller. Both are DPAPI-protected. The target answers with
+`challenge|targetDeviceId|targetNonce|name`.
 
 To reconnect, the controller sends `PairingOffer` `resume|controllerDeviceId|base64(name)|nonce`.
 The target answers only if that device id and the observed TLS fingerprint match a
-trusted record; otherwise it sends `Error` `untrusted` and the controller falls back to
+trusted record; otherwise it sends `Error` `untrusted` and the controller asks its user for
 the code. The controller also refuses to prove anything to a target whose device id or
-fingerprint differs from its record. Proofs are `HMAC-SHA256(trustKey, "winput-lan/resume/v1\n" + purpose + "\n" + transcript)`
+fingerprint differs from its record, and warns that the identity changed. In both cases it
+keeps the stored key: only a new pairing replaces it. The limit on wrong codes does not apply
+to these requests. Proofs are `HMAC-SHA256(trustKey, "winput-lan/resume/v1\n" + purpose + "\n" + transcript)`
 over a fresh transcript (new nonces, both fingerprints), with purposes `resume-request`
 and `resume-accept`. The target still requires an explicit accept, and a resume does not
 consume the visible access code. Renewing the code on the target forgets every trusted

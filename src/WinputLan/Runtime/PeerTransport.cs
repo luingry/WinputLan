@@ -105,38 +105,42 @@ namespace WinputLan.Runtime
             {
                 SetState(PeerConnectionState.Connecting, "Aguardando conexão");
                 using (var client = await listener.AcceptTcpClientAsync().ConfigureAwait(false))
-                {
-                    lifetime.Token.ThrowIfCancellationRequested();
-                    var lease = BeginConnectionAttempt(pairingMode);
-                    client.NoDelay = true;
-                    long generation;
-                    SslStream stream;
-                    using (var attempt = RegisterAttempt(client, lease, lifetime.Token))
-                    using (attempt.Token.Register(() => CloseTransport(client)))
-                    {
-                        try
-                        {
-                            stream = new SslStream(client.GetStream(), false, (sender, certificate, chain, errors) => ValidateCertificate(certificate, pinnedFingerprint, pairingMode));
-                            await stream.AuthenticateAsServerAsync(localCertificate, true, SslProtocols.Tls12, false).ConfigureAwait(false);
-                            attempt.Token.ThrowIfCancellationRequested();
-                            if (!TryStartConnection(client, stream, pairingMode, lifetime.Token, false, lease, out generation)) throw new OperationCanceledException(lifetime.Token);
-                        }
-                        catch
-                        {
-                            FailConnectionAttempt(lease);
-                            // A timed-out peer must not stop the outer listener retry loop.
-                            if (!lifetime.IsCancellationRequested) throw new IOException("TLS handshake failed, cancelled or timed out.");
-                            throw new OperationCanceledException(lifetime.Token);
-                        }
-                        finally { ClearAttempt(client); }
-                    }
-                    CancellationToken receiveToken;
-                    lock (_gate) { if (generation != _generation || _connectionCts == null) return; receiveToken = _connectionCts.Token; }
-                    await StartReceiveThread(stream, generation, receiveToken).ConfigureAwait(false);
-                }
+                    await ServeAsync(client, localCertificate, pinnedFingerprint, pairingMode, lifetime.Token).ConfigureAwait(false);
             }
             catch (Exception) when (lifetime.IsCancellationRequested) { throw new OperationCanceledException(lifetime.Token); }
             finally { listener.Stop(); }
+        }
+
+        // Runs the TLS handshake with a connection already accepted, then its session, until it ends.
+        public async Task ServeAsync(TcpClient client, X509Certificate2 localCertificate, string pinnedFingerprint, bool pairingMode, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var lease = BeginConnectionAttempt(pairingMode);
+            client.NoDelay = true;
+            long generation;
+            SslStream stream;
+            using (var attempt = RegisterAttempt(client, lease, cancellationToken))
+            using (attempt.Token.Register(() => CloseTransport(client)))
+            {
+                try
+                {
+                    stream = new SslStream(client.GetStream(), false, (sender, certificate, chain, errors) => ValidateCertificate(certificate, pinnedFingerprint, pairingMode));
+                    await stream.AuthenticateAsServerAsync(localCertificate, true, SslProtocols.Tls12, false).ConfigureAwait(false);
+                    attempt.Token.ThrowIfCancellationRequested();
+                    if (!TryStartConnection(client, stream, pairingMode, cancellationToken, false, lease, out generation)) throw new OperationCanceledException(cancellationToken);
+                }
+                catch
+                {
+                    FailConnectionAttempt(lease);
+                    // A timed-out peer must not stop the outer listener retry loop.
+                    if (!cancellationToken.IsCancellationRequested) throw new IOException("TLS handshake failed, cancelled or timed out.");
+                    throw new OperationCanceledException(cancellationToken);
+                }
+                finally { ClearAttempt(client); }
+            }
+            CancellationToken receiveToken;
+            lock (_gate) { if (generation != _generation || _connectionCts == null) return; receiveToken = _connectionCts.Token; }
+            await StartReceiveThread(stream, generation, receiveToken).ConfigureAwait(false);
         }
 
         private CancellationTokenSource RegisterAttempt(TcpClient client, long lease, CancellationToken token)

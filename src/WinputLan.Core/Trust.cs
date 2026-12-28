@@ -7,8 +7,8 @@ using System.Text;
 
 namespace WinputLan.Core
 {
-    // A machine that completed a code-based pairing. The trust key is derived from the access code and the
-    // certificate/nonce-bound transcript of that pairing, so only the two machines that took part can know it.
+    // A machine that completed a code-based pairing. The trust key comes from the secret both machines agreed on in
+    // that pairing (see CodePairingKeys), so only the two machines that took part can know it.
     [DataContract]
     public sealed class TrustedPeer
     {
@@ -25,14 +25,6 @@ namespace WinputLan.Core
     {
         public const int Length = 32;
 
-        public static byte[] Derive(string normalizedCode, byte[] transcript)
-        {
-            if (!AccessCode.IsValid(normalizedCode)) throw new ArgumentException("Access code is invalid.", "normalizedCode");
-            if (transcript == null || transcript.Length == 0) throw new ArgumentException("Transcript is required.", "transcript");
-            using (var sha = SHA256.Create())
-                return HkdfSha256.Derive(Encoding.UTF8.GetBytes(normalizedCode), sha.ComputeHash(transcript), "winput-lan/trust/v1", Length);
-        }
-
         // Proof for a reconnection transcript (fresh nonces and both TLS fingerprints), keyed by the stored trust key.
         public static byte[] Prove(byte[] key, byte[] transcript, string purpose)
         {
@@ -43,11 +35,7 @@ namespace WinputLan.Core
 
         public static bool Verify(byte[] key, byte[] transcript, string purpose, byte[] proof)
         {
-            if (key == null || key.Length != Length || proof == null || proof.Length != 32) return false;
-            var expected = Prove(key, transcript, purpose);
-            var diff = 0;
-            for (var i = 0; i < expected.Length; i++) diff |= expected[i] ^ proof[i];
-            return diff == 0;
+            return key != null && key.Length == Length && ConstantTime.Equal(Prove(key, transcript, purpose), proof);
         }
     }
 

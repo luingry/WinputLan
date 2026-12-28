@@ -19,7 +19,11 @@ namespace WinputLan.Tests
             Run("wheel delta wire preservation", TestWheel);
             Run("extended keys keep their flag through injection", TestExtendedKeyInjection);
             Run("pairing transcript, SAS and HKDF", TestPairing);
-            Run("access proof rejects certificate substitution", TestAccessProof);
+            Run("access code format and masked input", TestAccessCode);
+            Run("SRP-6a matches the RFC 5054 test vectors", TestSrpVectors);
+            Run("SRP-6a rejects invalid public values", TestSrpInvalidValues);
+            Run("code pairing keys need the same code and transcript", TestCodePairing);
+            Run("code attempts are limited per address", TestAttemptLimiter);
             Run("pin store abstraction", TestPins);
             Run("queue coalescing and order", TestQueue);
             Run("queue coalesce clear leaves no phantom permit", TestQueueSignals);
@@ -95,20 +99,103 @@ namespace WinputLan.Tests
             Assert(confirm.IsComplete, "bilateral confirmation");
         }
 
-        private static void TestAccessProof()
+        private static void TestAccessCode()
         {
             var code = AccessCode.Generate();
             Assert(AccessCode.IsValid(code) && code.Length == 6 && AccessCode.Format(code).Split(' ').Length == 2, "access code is a grouped 6-character value");
             Assert(!AccessCode.IsValid("ABCDE") && !AccessCode.IsValid("ABCDE0") && !AccessCode.IsValid("ABCDEFG"), "wrong length and look-alike symbols are rejected");
             TestAccessCodeMask();
+        }
+
+        private static byte[] Hex(params string[] lines) { return Convert.FromHexString(string.Concat(lines)); }
+
+        // RFC 5054 appendix B: 1024-bit group, SHA-1, I = "alice", P = "password123".
+        private static void TestSrpVectors()
+        {
+            var group = SrpGroup.Rfc5054Bits1024Sha1;
+            var salt = Hex("BEB25379D1A8581EB5A727673A2441EE");
+            var client = new SrpClient(group, "alice", "password123", Hex("60975527035CF2AD1989806F0407210BC81EDC04E2762A56AFD529DDDA2D4393"));
+            var server = new SrpServer(group, "alice", "password123", salt, Hex("E487CB59D31AC550471E81F00F6928E01DDA08E974A004F49E61F5D105284D20"));
+            Assert(client.PublicValue.SequenceEqual(Hex(
+                "61D5E490F6F1B79547B0704C436F523DD0E560F0C64115BB72557EC44352E890",
+                "3211C04692272D8B2D1A5358A2CF1B6E0BFCF99F921530EC8E39356179EAE45E",
+                "42BA92AEACED825171E1E8B9AF6D9C03E1327F44BE087EF06530E69F66615261",
+                "EEF54073CA11CF5858F0EDFDFE15EFEAB349EF5D76988A3672FAC47B0769447B")), "public value A");
+            Assert(server.PublicValue.SequenceEqual(Hex(
+                "BD0C61512C692C0CB6D041FA01BB152D4916A1E77AF46AE105393011BAF38964",
+                "DC46A0670DD125B95A981652236F99D9B681CBF87837EC996C6DA04453728610",
+                "D0C6DDB58B318885D7D82C7F8DEB75CE7BD4FBAA37089E6F9C6059F388838E7A",
+                "00030B331EB76840910440B1B27AAEAEEB4012B7D7665238A8E3FB004B117B58")), "public value B, which covers k, x and v");
+            var secret = Hex(
+                "B0DC82BABCF30674AE450C0287745E7990A3381F63B387AAF271A10D233861E3",
+                "59B48220F7C4693C9AE12B0A6F67809F0876E2D013800D6C41BB59B6D5979B5C",
+                "00A172B4A2A5903A0BDCAF8A709585EB2AFAFA8F3499B200210DCC1F10EB3394",
+                "3CD67FC88A2F39A4BE5BEC4EC0A3212DC346D7E474B29EDE8A469FFECA686E5A");
+            Assert(client.ComputeSecret(salt, server.PublicValue).SequenceEqual(secret), "premaster secret on the client");
+            Assert(server.ComputeSecret(client.PublicValue).SequenceEqual(secret), "premaster secret on the server");
+        }
+
+        private static void TestSrpInvalidValues()
+        {
+            var group = SrpGroup.Rfc5054Bits3072Sha256;
+            var modulus = Hex(
+                "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F1437",
+                "4FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF05",
+                "98DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B",
+                "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF6955817183995497CEA956AE515D2261898FA051015728E5A8AAAC42DAD33170D04507A33",
+                "A85521ABDF1CBA64ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6BF12FFA06D98A0864",
+                "D87602733EC86A64521F2B18177B200CBBE117577A615D6C770988C0BAD946E208E24FA074E5AB3143DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF");
+            var server = new SrpServer(group, "winput-lan", "ABC234");
+            var client = new SrpClient(group, "winput-lan", "ABC234");
+            Assert(client.PublicValue.Length == 384 && server.PublicValue.Length == 384 && server.Salt.Length == 16, "values are padded to the group size");
+            foreach (var bad in new[] { null, new byte[0], new byte[384], modulus, new byte[383], new byte[768] })
+            {
+                Expect<System.Security.Cryptography.CryptographicException>(() => server.ComputeSecret(bad));
+                Expect<System.Security.Cryptography.CryptographicException>(() => client.ComputeSecret(server.Salt, bad));
+            }
+            Expect<System.Security.Cryptography.CryptographicException>(() => client.ComputeSecret(new byte[8], server.PublicValue));
+            Assert(!server.Salt.SequenceEqual(new SrpServer(group, "winput-lan", "ABC234").Salt), "every attempt has a fresh salt");
+        }
+
+        private static void TestCodePairing()
+        {
+            const string code = "ABC234";
             var controllerNonce = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
             var targetNonce = Enumerable.Range(32, 32).Select(i => (byte)i).ToArray();
-            var directTranscript = AccessProof.CanonicalTranscript("controller", "target", "controller-fingerprint", "target-fingerprint", controllerNonce, targetNonce);
-            var proof = AccessProof.Create(code, directTranscript, "request");
-            Assert(AccessProof.Verify(code, directTranscript, "request", proof), "matching direct transcript validates");
-            var substitutedCertificateTranscript = AccessProof.CanonicalTranscript("controller", "target", "controller-fingerprint", "mitm-target-fingerprint", controllerNonce, targetNonce);
-            Assert(!AccessProof.Verify(code, substitutedCertificateTranscript, "request", proof), "certificate substitution rejects request proof before approval");
-            Assert(!AccessProof.Verify(code, directTranscript, "accept", proof), "request proof cannot be replayed as acceptance proof");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var server = CodePairing.CreateServer(code); var client = CodePairing.CreateClient(code);
+            Func<string, byte[]> transcript = fingerprint => CodePairing.Transcript("controller", "target", "controller-fingerprint", fingerprint, controllerNonce, targetNonce, "Yw==", "dA==", server.Salt, client.PublicValue, server.PublicValue);
+            var controller = CodePairingKeys.Derive(client.ComputeSecret(server.Salt, server.PublicValue), transcript("target-fingerprint"));
+            var target = CodePairingKeys.Derive(server.ComputeSecret(client.PublicValue), transcript("target-fingerprint"));
+            Console.WriteLine("SRP TIME both sides: {0} ms", watch.ElapsedMilliseconds);
+            Assert(controller.ControllerProof.SequenceEqual(target.ControllerProof) && controller.TargetProof.SequenceEqual(target.TargetProof) && controller.TrustKey.SequenceEqual(target.TrustKey), "the same code gives both sides the same keys");
+            Assert(!controller.ControllerProof.SequenceEqual(controller.TargetProof) && !controller.TrustKey.SequenceEqual(controller.TargetProof) && controller.TrustKey.Length == TrustKey.Length, "each key has its own purpose");
+
+            var substituted = CodePairingKeys.Derive(client.ComputeSecret(server.Salt, server.PublicValue), transcript("mitm-target-fingerprint"));
+            Assert(!substituted.ControllerProof.SequenceEqual(target.ControllerProof) && !substituted.TrustKey.SequenceEqual(target.TrustKey), "another certificate gives other keys");
+            var wrong = CodePairing.CreateClient("ABC235");
+            Assert(!wrong.ComputeSecret(server.Salt, server.PublicValue).SequenceEqual(server.ComputeSecret(wrong.PublicValue)), "a wrong code never agrees on a secret");
+            var tampered = (byte[])client.PublicValue.Clone(); tampered[100] ^= 1;
+            Assert(!server.ComputeSecret(tampered).SequenceEqual(client.ComputeSecret(server.Salt, server.PublicValue)), "a changed public value never agrees on a secret");
+            var otherSalt = (byte[])server.Salt.Clone(); otherSalt[0] ^= 1;
+            Assert(!client.ComputeSecret(otherSalt, server.PublicValue).SequenceEqual(server.ComputeSecret(client.PublicValue)), "a changed salt never agrees on a secret");
+            Assert(ConstantTime.Equal(new byte[] { 1, 2 }, new byte[] { 1, 2 }) && !ConstantTime.Equal(new byte[] { 1, 2 }, new byte[] { 1, 3 }) && !ConstantTime.Equal(new byte[2], new byte[1]) && !ConstantTime.Equal(null, null), "proof comparison");
+        }
+
+        private static void TestAttemptLimiter()
+        {
+            var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var limiter = new AttemptLimiter();
+            for (var i = 0; i < AttemptLimiter.MaxFailures; i++) Assert(limiter.Judge("10.0.0.2", false, now) == false, "wrong code is refused");
+            Assert(limiter.IsBlocked("10.0.0.2", now) && limiter.Judge("10.0.0.2", true, now) == null, "a blocked address waits even with the right code");
+            Assert(!limiter.IsBlocked("10.0.0.3", now) && limiter.Judge("10.0.0.3", true, now) == true, "another address is not affected");
+            Assert(limiter.Judge("10.0.0.2", true, now + AttemptLimiter.Delay) == true, "the wait ends");
+            limiter.Judge("10.0.0.4", false, now); limiter.Judge("10.0.0.4", false, now); limiter.Judge("10.0.0.4", true, now); limiter.Judge("10.0.0.4", false, now);
+            Assert(!limiter.IsBlocked("10.0.0.4", now), "a right code clears earlier mistakes");
+            limiter.Reset();
+            for (var i = 0; i < AttemptLimiter.MaxAddresses; i++) limiter.Judge("10.0.1." + i, false, now);
+            Assert(limiter.IsBlocked("10.0.2.1", now) && !limiter.IsBlocked("10.0.1.1", now), "a full table holds new addresses, not the ones already in it");
+            Assert(!limiter.IsBlocked("10.0.2.1", now + AttemptLimiter.Delay), "old entries leave the table");
         }
 
         private static void TestWheel()
@@ -499,11 +586,10 @@ namespace WinputLan.Tests
 
         private static void TestTrustedPeers()
         {
-            var code = AccessCode.Generate();
             var transcript = AccessProof.CanonicalTranscript("c", "t", "fc", "ft", new byte[32], Enumerable.Repeat((byte)1, 32).ToArray());
-            var key = TrustKey.Derive(code, transcript);
-            Assert(key.Length == TrustKey.Length && key.SequenceEqual(TrustKey.Derive(code, transcript)), "trust key is deterministic for the same pairing");
-            Assert(!key.SequenceEqual(TrustKey.Derive(code, AccessProof.CanonicalTranscript("c", "t", "fc", "other", new byte[32], Enumerable.Repeat((byte)1, 32).ToArray()))), "trust key is bound to the certificates");
+            // Shared with installed older versions: these bytes must not change.
+            Assert(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(transcript)) == "5FCBCCFCF41D84BDC22C83AB5803B07EBDC8EA73C7DE0864EAB2E97D6FB47973" , "reconnection transcript is unchanged");
+            var key = Enumerable.Range(0, TrustKey.Length).Select(i => (byte)i).ToArray();
             var proof = TrustKey.Prove(key, transcript, "resume-request");
             Assert(TrustKey.Verify(key, transcript, "resume-request", proof) && !TrustKey.Verify(key, transcript, "resume-accept", proof), "resume proofs are purpose-bound");
             var peers = TrustedPeerList.Upsert(null, new TrustedPeer { DeviceId = "a", Fingerprint = "F1", ProtectedKey = new byte[1], CreatedUtcTicks = 1 });

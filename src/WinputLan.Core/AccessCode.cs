@@ -5,7 +5,8 @@ using System.Text;
 namespace WinputLan.Core
 {
     // Six symbols from a 32-letter alphabet without look-alikes (I, O, 0, 1): ~30 bits. That is enough because the
-    // code never travels on the wire, guesses are online-only (3 per 30 s), it rotates every 10 minutes and the
+    // code is only used through a password-authenticated key exchange (see CodePairing), so a code can only be tried
+    // online, once per connection and 3 times per 30 s and address; it also rotates every 10 minutes and the
     // controlled PC must still accept the request.
     public static class AccessCode
     {
