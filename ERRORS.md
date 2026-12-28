@@ -1,5 +1,12 @@
 # Errors and prevention
 
+## 2026-12-28 - Testes do serviço de relatos falhavam com o miniflare 5
+
+- Sintoma: ao atualizar o `miniflare` para a versão 5, os 7 testes com D1 falhavam com `MiniflareCoreError [ERR_VALIDATION]: Unexpected options passed to new Miniflare() constructor` (`modules`, `script`, `compatibilityDate`, `d1Databases`). No Node 20, a falha é outra: `TypeError` em `undici/lib/interceptor/decompress.js` (zstd).
+- Causa raiz: o miniflare 5 mudou o formato das opções do construtor, e ele, o Wrangler e o undici 8 exigem Node.js 22.19 ou mais recente.
+- Solução: envolver as opções antigas com `convertV4MiniflareOptions()`, do próprio miniflare, em `test/reports.test.js`, e rodar com Node 22.19+.
+- Prevenção: `wrangler` e `miniflare` têm versão fixa; atualizar os dois juntos e rodar `npm test`, `npm audit` e `wrangler deploy --dry-run`.
+
 ## 2026-12-09 - Regra de firewall só para rede privada abria todas as portas em rede pública
 
 - Sintoma: com a Ethernet marcada como **Pública**, a regra `Winput LAN (SwissTechKnife, Private TCP)` não valia. O Windows mostrava o próprio aviso de firewall e, ao permitir, criava regras de entrada para TCP e UDP em qualquer porta, vindas de qualquer endereço. Builds de teste em `%TEMP%` também deixaram regras amplas para trás (cerca de 30 no total).
