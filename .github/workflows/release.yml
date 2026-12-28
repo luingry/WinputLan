@@ -9,7 +9,7 @@ on:
     paths: [VERSION]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
@@ -18,7 +18,9 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       publish: ${{ steps.tag.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - id: tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,15 +39,32 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-  release:
+  # Apart from the build, so no npm package ever runs next to the signing key.
+  reports:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-fund --no-audit
+        working-directory: services/bug-reports
+      - run: npm test
+        working-directory: services/bug-reports
+
+  build:
+    needs: [prepare, reports]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '8.x'
       - name: Verify tag matches VERSION
@@ -56,20 +75,9 @@ jobs:
       - name: Build and test
         shell: pwsh
         run: ./scripts/build.ps1 -Configuration Release
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Verify report backend
-        shell: pwsh
-        working-directory: services/bug-reports
-        run: |
-          npm ci --no-fund --no-audit
-          if ($LASTEXITCODE -ne 0) { throw 'Report dependencies failed.' }
-          npm test
-          if ($LASTEXITCODE -ne 0) { throw 'Report backend tests failed.' }
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --yes --no-progress
+        run: choco install innosetup --version=6.7.1 --yes --no-progress
       - name: Package setup and sign OTA manifest
         shell: pwsh
         env:
@@ -100,16 +108,39 @@ jobs:
       - name: Release notes
         shell: pwsh
         run: ./scripts/release-notes.ps1 | Set-Content artifacts/release-notes.md -Encoding UTF8
-      - name: Publish release assets
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          body_path: artifacts/release-notes.md
-          files: |
+          name: packages
+          path: |
             artifacts/WinputLan-*/**
             artifacts/winput-lan-*.zip
-          fail_on_unmatched_files: true
+            artifacts/release-notes.md
+          if-no-files-found: error
+
+  # The only job that may write to the repository: it runs no build and no third-party tool.
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: packages
+          path: artifacts
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # A published version is immutable: fixes ship as a new version.
+          if gh release view "$TAG" --json tagName > /dev/null 2>&1; then echo "$TAG is published."; exit 0; fi
+          mapfile -t files < <(find artifacts -type f ! -name release-notes.md | sort)
+          [ "${#files[@]}" -gt 1 ] || { echo '::error::The packages are missing.'; exit 1; }
+          gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" --title "$TAG" --notes-file artifacts/release-notes.md
 
   # Only the 3 most recent releases stay on GitHub: rule and script in the SwissTechKnife repository
   # (docs/MODULES.md, "Releases kept").
